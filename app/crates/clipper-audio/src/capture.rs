@@ -51,6 +51,8 @@ pub struct Ctx {
     pub t0_us: i64,
     pub stop: Arc<AtomicBool>,
     pub stats: Arc<WorkerStats>,
+    /// While set, what was heard is replaced by silence before it is stored.
+    pub muted: Arc<AtomicBool>,
 }
 
 fn sleep_interruptible(stop: &AtomicBool, total: Duration) {
@@ -179,6 +181,10 @@ fn run_once(kind: Kind, ctx: &Ctx) -> anyhow::Result<()> {
                 *ctx.stats.last_error.lock() = None;
             }
             convert(&raw[..got * bpf], ch_in, ctx.channels_out, &mut converted);
+            if ctx.muted.load(Ordering::Relaxed) {
+                // Silence keeps the timeline continuous; the sound itself is never stored.
+                converted.fill(0.0);
+            }
             // Device QPC time of the first frame when it is trustworthy; otherwise assume the
             // packet just ended, which is accurate to within one wake-up.
             let ts_us = if info.timestamp != 0 && !info.flags.timestamp_error {

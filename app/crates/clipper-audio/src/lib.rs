@@ -81,6 +81,7 @@ struct Shared {
     mixed_frame: AtomicI64,
     problems: Mutex<BTreeMap<&'static str, String>>,
     hits: Arc<Mutex<Vec<PhraseHit>>>,
+    muted: Arc<AtomicBool>,
 }
 
 /// Running capture of all tracks. Dropping it stops all threads.
@@ -115,6 +116,7 @@ impl AudioRecorder {
             mixed_frame: AtomicI64::new(0),
             problems: Mutex::new(BTreeMap::new()),
             hits: hits.clone(),
+            muted: Arc::new(AtomicBool::new(false)),
         });
         let stop = Arc::new(AtomicBool::new(false));
 
@@ -166,6 +168,11 @@ impl AudioRecorder {
     /// Phrase hits since the last call.
     pub fn take_phrases(&self) -> Vec<PhraseHit> {
         std::mem::take(&mut *self.shared.hits.lock())
+    }
+
+    /// While muted every track records silence, the microphone included.
+    pub fn set_muted(&self, muted: bool) {
+        self.shared.muted.store(muted, Ordering::Relaxed);
     }
 
     pub fn set_retention(&self, us: i64) {
@@ -341,6 +348,7 @@ impl Worker {
             t0_us: shared.t0_us,
             stop: stop.clone(),
             stats: stats.clone(),
+            muted: shared.muted.clone(),
         };
         let handle = std::thread::Builder::new()
             .name(format!("clipper-cap-{track:?}"))

@@ -23,8 +23,9 @@ use windows::{
             },
         },
         UI::WindowsAndMessaging::{
-            GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-            GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsZoomed, WS_CAPTION,
+            EnumWindows, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
+            GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+            IsWindowVisible, IsZoomed, WS_CAPTION,
         },
     },
     core::PCWSTR,
@@ -84,6 +85,51 @@ pub fn window_title(h: isize) -> String {
 pub fn window_exists(h: isize) -> bool {
     // SAFETY: IsWindow accepts any handle value.
     unsafe { IsWindow(Some(hwnd(h))) }.as_bool()
+}
+
+/// Exists, is shown and is not minimized: a window frames can be expected from.
+pub fn window_usable(h: isize) -> bool {
+    // SAFETY: these accept any handle value.
+    unsafe {
+        IsWindow(Some(hwnd(h))).as_bool()
+            && IsWindowVisible(hwnd(h)).as_bool()
+            && !IsIconic(hwnd(h)).as_bool()
+    }
+}
+
+/// The largest visible top-level window of `pid`, which is the game's window in practice.
+pub fn main_window(pid: u32) -> Option<isize> {
+    struct Search {
+        pid: u32,
+        best: Option<(i64, isize)>,
+    }
+    unsafe extern "system" fn each(
+        h: HWND,
+        lparam: windows::Win32::Foundation::LPARAM,
+    ) -> windows::core::BOOL {
+        // SAFETY: lparam is the `Search` passed below, alive for the whole enumeration.
+        let s = unsafe { &mut *(lparam.0 as *mut Search) };
+        if window_pid(h.0 as isize) == s.pid && window_usable(h.0 as isize) {
+            let mut r = RECT::default();
+            // SAFETY: valid out-param.
+            if unsafe { GetWindowRect(h, &mut r) }.is_ok() {
+                let area = (r.right - r.left) as i64 * (r.bottom - r.top) as i64;
+                if s.best.is_none_or(|(a, _)| area > a) {
+                    s.best = Some((area, h.0 as isize));
+                }
+            }
+        }
+        true.into()
+    }
+    let mut s = Search { pid, best: None };
+    // SAFETY: the callback only touches `s`, which outlives the call.
+    let _ = unsafe {
+        EnumWindows(
+            Some(each),
+            windows::Win32::Foundation::LPARAM(&mut s as *mut Search as isize),
+        )
+    };
+    s.best.map(|(_, h)| h)
 }
 
 /// Owned process handle with only the rights we need to ask "has it exited".

@@ -36,7 +36,7 @@ use windows::Win32::{
             TIMER_ALL_ACCESS, WaitForMultipleObjects,
         },
     },
-    UI::WindowsAndMessaging::IsWindow,
+    UI::WindowsAndMessaging::{IsIconic, IsWindow, IsWindowVisible},
 };
 
 /// What to capture.
@@ -128,8 +128,16 @@ impl Stop {
     }
 }
 
+/// Settings the owner can change while capture runs.
+struct Ctl {
+    /// Show black instead of the target, and stop capturing it.
+    away: AtomicBool,
+    target: Mutex<Target>,
+}
+
 /// Running capture. Dropping it stops all threads.
 pub struct VideoRecorder {
+    ctl: Arc<Ctl>,
     ring: Arc<Mutex<SpillRing>>,
     feat: Arc<Mutex<VideoFeat>>,
     fail: Arc<Fail>,
@@ -143,6 +151,10 @@ impl VideoRecorder {
         let feat = Arc::new(Mutex::new(VideoFeat::default()));
         let fail = Arc::new(Fail::new());
         let stop = Arc::new(Stop::new()?);
+        let ctl = Arc::new(Ctl {
+            away: AtomicBool::new(false),
+            target: Mutex::new(config.target),
+        });
         let (tx, rx) = mpsc::channel::<Result<(), String>>();
         let ctx = Worker {
             cfg: config,
@@ -150,12 +162,14 @@ impl VideoRecorder {
             feat: feat.clone(),
             fail: fail.clone(),
             stop: stop.clone(),
+            ctl: ctl.clone(),
         };
         let thread = std::thread::Builder::new()
             .name("clipper-video-pacer".into())
             .spawn(move || worker_main(ctx, tx))
             .context("spawn video thread")?;
         let mut rec = Self {
+            ctl,
             ring,
             feat,
             fail,
@@ -175,6 +189,16 @@ impl VideoRecorder {
         }
     }
 
+    /// While away, nothing is captured and the recording shows black.
+    pub fn set_away(&self, away: bool) {
+        self.ctl.away.store(away, Ordering::Release);
+    }
+
+    /// Where to capture from. Takes effect at the next availability check.
+    pub fn set_target(&self, target: Target) {
+        *self.ctl.target.lock() = target;
+    }
+
     pub fn features(&self) -> VideoFeat {
         *self.feat.lock()
     }
@@ -188,7 +212,8 @@ impl VideoRecorder {
         Ok(self.ring.lock().snapshot(start, end)?)
     }
 
-    /// Output size has changed, the window closed, or the device was lost: the caller must restart capture.
+    /// The encoder or device failed: the caller must restart capture. A window that closed,
+    /// changed size or went away is not a failure; it shows black until it is back.
     pub fn failed(&self) -> Option<String> {
         self.fail.get()
     }
@@ -213,6 +238,7 @@ struct Worker {
     feat: Arc<Mutex<VideoFeat>>,
     fail: Arc<Fail>,
     stop: Arc<Stop>,
+    ctl: Arc<Ctl>,
 }
 
 struct ComMf;
@@ -267,10 +293,13 @@ struct Pipeline {
     gpu: gpu::Gpu,
     cap: capture::Capture,
     enc: encoder::Encoder,
+    out: (u32, u32),
     scaler: gpu::Scaler,
     views: Vec<gpu::OutView>,
     sampler: gpu::FeatureSampler,
     timer: Handle,
+    /// Earliest time to look again for a target that is gone.
+    retry_at: Instant,
 }
 
 /// Fit within 1920x1080, keep aspect, never upscale, even dimensions.
@@ -281,41 +310,60 @@ pub(crate) fn output_size(w: u32, h: u32) -> (u32, u32) {
 }
 
 const FEATURE_EVERY: u64 = 15;
+/// How often the target is checked for availability, in frames.
+const CHECK_EVERY: u64 = 15;
+const RETRY_AFTER: Duration = Duration::from_millis(500);
+
+type Chain = (gpu::Scaler, Vec<gpu::OutView>, gpu::FeatureSampler);
+
+/// Everything between the capture texture and the encoder, which depends on its size.
+fn build_chain(
+    gpu: &gpu::Gpu,
+    cap: &capture::Capture,
+    out: (u32, u32),
+    enc: &encoder::Encoder,
+    feat: &Arc<Mutex<VideoFeat>>,
+) -> anyhow::Result<Chain> {
+    let scaler = gpu::Scaler::new(gpu, &cap.latest, cap.size, out, true).context("nv12 scaler")?;
+    let views = (0..enc.slot_count())
+        .map(|i| {
+            scaler
+                .output_view(enc.texture(i))
+                .context("nv12 output view")
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let sampler = gpu::FeatureSampler::new(gpu, &cap.latest, cap.size, feat.clone())
+        .context("feature sampler")?;
+    Ok((scaler, views, sampler))
+}
+
+/// A window we can expect frames from.
+fn window_usable(hwnd: isize) -> bool {
+    let h = windows::Win32::Foundation::HWND(hwnd as *mut _);
+    // SAFETY: these accept any handle value.
+    unsafe { IsWindow(Some(h)).as_bool() && !IsIconic(h).as_bool() && IsWindowVisible(h).as_bool() }
+}
 
 impl Pipeline {
     fn setup(w: &Worker) -> anyhow::Result<Self> {
         let gpu = gpu::create_device().context("create device")?;
-        let cap =
-            capture::Capture::start(&gpu, w.cfg.target, w.fail.clone()).context("start capture")?;
+        let target = *w.ctl.target.lock();
+        let cap = capture::Capture::start(&gpu, target).context("start capture")?;
         // From here on `cap` must be stopped on error.
+        let out = output_size(cap.size.0, cap.size.1);
         let built = (|| {
-            let out = output_size(cap.size.0, cap.size.1);
             let enc =
                 encoder::Encoder::new(&gpu, out, w.cfg.bitrate, w.ring.clone(), w.fail.clone())
                     .context("create encoder")?;
-            let r = (|| {
-                let scaler = gpu::Scaler::new(&gpu, &cap.latest, cap.size, out, true)
-                    .context("nv12 scaler")?;
-                let views = (0..enc.slot_count())
-                    .map(|i| {
-                        scaler
-                            .output_view(enc.texture(i))
-                            .context("nv12 output view")
-                    })
-                    .collect::<anyhow::Result<Vec<_>>>()?;
-                let sampler = gpu::FeatureSampler::new(&gpu, &cap.latest, cap.size, w.feat.clone())
-                    .context("feature sampler")?;
-                Ok((scaler, views, sampler))
-            })();
-            match r {
-                Ok((scaler, views, sampler)) => Ok((enc, scaler, views, sampler)),
+            match build_chain(&gpu, &cap, out, &enc, &w.feat) {
+                Ok(chain) => Ok((enc, chain)),
                 Err(e) => {
                     enc.shutdown();
                     Err(e)
                 }
             }
         })();
-        let (enc, scaler, views, sampler): (_, _, _, _) = match built {
+        let (enc, (scaler, views, sampler)) = match built {
             Ok(v) => v,
             Err(e) => {
                 cap.stop();
@@ -358,11 +406,81 @@ impl Pipeline {
             gpu,
             cap,
             enc,
+            out,
             scaler,
             views,
             sampler,
             timer,
+            retry_at: Instant::now(),
         })
+    }
+
+    /// Pauses capture to black when the target is away or gone, and brings it back when it
+    /// returns, all without breaking the timeline.
+    fn maintain(&mut self, w: &Worker) {
+        let away = w.ctl.away.load(Ordering::Acquire);
+        let target = *w.ctl.target.lock();
+        let usable = match target {
+            Target::Window(h) => window_usable(h),
+            Target::Monitor(_) => true,
+        };
+        if self.cap.is_live() {
+            if away || !usable || self.cap.lost.load(Ordering::Acquire) {
+                self.cap.pause(&self.gpu);
+                *w.feat.lock() = VideoFeat::default();
+                self.retry_at = Instant::now() + RETRY_AFTER;
+                tracing::info!("capture target unavailable; recording black");
+            }
+            return;
+        }
+        if away || !usable || Instant::now() < self.retry_at {
+            return;
+        }
+        self.retry_at = Instant::now() + RETRY_AFTER;
+        match self.cap.resume(&self.gpu, target) {
+            Ok(capture::Resume::Live) => {
+                // Do not compare the first real frame with the black one.
+                match gpu::FeatureSampler::new(
+                    &self.gpu,
+                    &self.cap.latest,
+                    self.cap.size,
+                    w.feat.clone(),
+                ) {
+                    Ok(s) => self.sampler = s,
+                    Err(e) => tracing::warn!("feature sampler: {e:#}"),
+                }
+                tracing::info!("capture target is back");
+            }
+            Ok(capture::Resume::SizeChanged) => {
+                if let Err(e) = self.rebuild(w, target) {
+                    tracing::warn!("cannot follow the new size yet: {e:#}");
+                }
+            }
+            Err(e) => tracing::debug!("capture target still unavailable: {e:#}"),
+        }
+    }
+
+    /// The target came back at another size: build a new capture and the chain around it.
+    fn rebuild(&mut self, w: &Worker, target: Target) -> anyhow::Result<()> {
+        let cap = capture::Capture::start(&self.gpu, target)?;
+        match build_chain(&self.gpu, &cap, self.out, &self.enc, &w.feat) {
+            Ok((scaler, views, sampler)) => {
+                self.scaler = scaler;
+                self.views = views;
+                self.sampler = sampler;
+                std::mem::replace(&mut self.cap, cap).stop();
+                tracing::info!(
+                    "capture target is back at {}x{}",
+                    self.cap.size.0,
+                    self.cap.size.1
+                );
+                Ok(())
+            }
+            Err(e) => {
+                cap.stop();
+                Err(e)
+            }
+        }
     }
 
     /// Sleep until `deadline` or stop. Returns false when stopping.
@@ -403,10 +521,8 @@ impl Pipeline {
                 }
                 pacing::Plan::Emit(c) => c,
             };
-            if n.is_multiple_of(60) && matches!(w.cfg.target, Target::Window(h) if !window_alive(h))
-            {
-                w.fail.set("window closed".into());
-                break;
+            if n.is_multiple_of(CHECK_EVERY) {
+                self.maintain(w);
             }
             for i in 0..burst {
                 // Backpressure: if the encoder has no free slot, do not advance. The tick stays
@@ -422,7 +538,7 @@ impl Pipeline {
                 let t = epoch_us + (n * 1_000_000 / 60) as i64;
                 self.enc.submit(slot, n, t);
                 // Duplicates in a catch-up burst skip feature work.
-                if i == 0 {
+                if i == 0 && self.cap.is_live() {
                     self.sampler
                         .tick(&self.gpu, n.is_multiple_of(FEATURE_EVERY));
                 }
@@ -432,11 +548,6 @@ impl Pipeline {
         self.cap.stop();
         self.enc.shutdown();
     }
-}
-
-fn window_alive(hwnd: isize) -> bool {
-    // SAFETY: IsWindow accepts any value.
-    unsafe { IsWindow(Some(windows::Win32::Foundation::HWND(hwnd as *mut _))).as_bool() }
 }
 
 #[cfg(test)]

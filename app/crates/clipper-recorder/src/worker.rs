@@ -121,6 +121,8 @@ struct Rec {
     retention: i64,
     hwnd: isize,
     what: CaptureWhat,
+    /// Nothing is captured or heard right now, but the recording carries on.
+    away: bool,
     video_started: Instant,
     audio_started: Instant,
     video_retry: Retry,
@@ -146,6 +148,11 @@ struct Session {
     ok: u32,
     ended: bool,
     rec: Option<Rec>,
+    /// Process whose audio is the game track. Differs from `pid` only for the desktop
+    /// session, where it is the game found by detection (0 when there is none).
+    audio_pid: u32,
+    /// Keeps the desktop session's game from being mistaken for a new one after it exits.
+    game_proc: Option<winutil::Process>,
     /// Saves whose video is already snapshotted but whose audio waits for the mixer to catch up.
     deferred: Vec<Deferred>,
     /// The clip that was announced but is not cut yet.
@@ -235,6 +242,7 @@ impl Session {
             retention: clipper_core::ring::RAM_US,
             hwnd,
             what: ctx.cfg.capture(),
+            away: false,
             video_started: Instant::now(),
             audio_started: Instant::now(),
             video_retry: Retry::new(),
@@ -244,7 +252,7 @@ impl Session {
             audio_key: AudioKey::of(&ctx.cfg),
             next_tick: Instant::now() + TICK,
         };
-        Self::start_audio_into(&mut rec, self.pid, &ctx.cfg);
+        Self::start_audio_into(&mut rec, self.audio_pid, &ctx.cfg);
         Self::start_video_into(&mut rec);
         tracing::info!("recording {} (pid {})", self.name, self.pid);
         self.rec = Some(rec);
@@ -271,6 +279,7 @@ impl Session {
         match start_audio(pid, cfg) {
             Ok(a) => {
                 a.set_retention(rec.retention);
+                a.set_muted(rec.away);
                 rec.audio = Some(a);
                 rec.audio_err = None;
                 rec.audio_retry.at = None;
@@ -283,6 +292,34 @@ impl Session {
             }
         }
         rec.audio_started = Instant::now();
+    }
+
+    /// Goes dark (black picture, silent audio) or comes back, without losing the buffer.
+    fn set_away(&mut self, ctx: &mut Ctx, away: bool) {
+        let Some(rec) = self.rec.as_mut() else { return };
+        if rec.away == away {
+            return;
+        }
+        rec.away = away;
+        if let Some(v) = &rec.video {
+            v.set_away(away);
+        }
+        if let Some(a) = &rec.audio {
+            a.set_muted(away);
+        }
+        ctx.status_dirty = true;
+        tracing::info!("{} {}", self.name, if away { "is away" } else { "is back" });
+    }
+
+    /// Points the game audio track at another process, keeping everything else running.
+    fn set_audio_pid(&mut self, ctx: &Ctx, pid: u32, proc: Option<winutil::Process>) {
+        self.audio_pid = pid;
+        self.game_proc = proc;
+        if let Some(rec) = self.rec.as_mut() {
+            // Dropping first frees the old capture before the new one opens.
+            rec.audio = None;
+            Self::start_audio_into(rec, pid, &ctx.cfg);
+        }
     }
 
     /// Stops capturing. Pending moments are resolved and snapshotted first, because the
@@ -455,10 +492,28 @@ impl Session {
 
     fn tick(&mut self, ctx: &mut Ctx) {
         let pid = self.pid;
+        let audio_pid = self.audio_pid;
         let Some(rec) = self.rec.as_mut() else { return };
         rec.next_tick = Instant::now() + TICK;
         self.flush_deferred(ctx, false);
         let Some(rec) = self.rec.as_mut() else { return };
+
+        // The game may have minimized or recreated its window: follow it to the new one, and
+        // the recording shows black until it is usable again.
+        if rec.what == CaptureWhat::Window && pid != 0 && !winutil::window_usable(rec.hwnd) {
+            let found = winutil::foreground()
+                .filter(|f| winutil::window_pid(*f) == pid)
+                .or_else(|| winutil::main_window(pid));
+            if let Some(h) = found
+                && h != rec.hwnd
+                && winutil::window_usable(h)
+            {
+                rec.hwnd = h;
+                if let Some(v) = &rec.video {
+                    v.set_target(Target::Window(h));
+                }
+            }
+        }
 
         if rec.video.as_ref().is_some_and(|v| v.failed().is_some()) {
             let err = rec.video.as_ref().and_then(|v| v.failed());
@@ -485,7 +540,7 @@ impl Session {
             Self::start_video_into(rec);
         }
         if rec.audio.is_none() && rec.audio_retry.due() {
-            Self::start_audio_into(rec, pid, &ctx.cfg);
+            Self::start_audio_into(rec, audio_pid, &ctx.cfg);
         }
 
         let t = now_us();
@@ -710,7 +765,9 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>, opts: Opts) {
 
 impl Worker {
     fn recording(&self) -> bool {
-        self.sessions.iter().any(|s| s.rec.is_some())
+        self.sessions
+            .iter()
+            .any(|s| s.rec.as_ref().is_some_and(|r| !r.away))
     }
 
     fn main_loop(&mut self) {
@@ -960,9 +1017,39 @@ impl Worker {
             ok: 0,
             ended: false,
             rec: None,
+            audio_pid: pid,
+            game_proc: None,
             deferred: Vec::new(),
             upcoming: None,
         })
+    }
+
+    /// Whether the window is a game by the usual rules, ignoring "record everything".
+    fn real_game(&mut self, hwnd: isize) -> Option<u32> {
+        let pid = winutil::window_pid(hwnd);
+        if pid == 0 || pid == self.ctx.own_pid {
+            return None;
+        }
+        let path = winutil::image_path(pid)?;
+        let exe = path.file_name()?.to_string_lossy().to_lowercase();
+        if detect::listed(&self.ctx.cfg.ignored, &exe) {
+            return None;
+        }
+        let mut f = winutil::facts(hwnd, false)?;
+        let own_pid = self.ctx.own_pid;
+        fn lists(c: &Config, own_pid: u32) -> Lists<'_> {
+            Lists {
+                games: &c.games,
+                ignored: &c.ignored,
+                own_pid,
+                record_all: false,
+            }
+        }
+        let own_pid = self.ctx.own_pid;
+        if detect::wants_modules(&lists(&self.ctx.cfg, own_pid), &f) {
+            f.modules = self.module_list(pid);
+        }
+        detect::is_game(&lists(&self.ctx.cfg, own_pid), &f).then_some(pid)
     }
 
     fn desktop_session(hwnd: isize) -> Session {
@@ -979,6 +1066,8 @@ impl Worker {
             ok: 0,
             ended: false,
             rec: None,
+            audio_pid: 0,
+            game_proc: None,
             deferred: Vec::new(),
             upcoming: None,
         }
@@ -1046,14 +1135,33 @@ impl Worker {
             self.ctx.status_dirty = true;
             focused = Some(self.sessions.len() - 1);
         }
-        // While a game runs, it keeps recording behind whatever else is in front.
-        if focused.is_none() && when == RecordWhen::GameRunning {
+        // The game stays the active session behind whatever else is in front.
+        if focused.is_none() && when != RecordWhen::Always {
             focused = self
                 .active_pid
                 .and_then(|p| self.sessions.iter().position(|s| !s.ended && s.pid == p));
         }
         if let Some(i) = focused {
             self.active_pid = Some(self.sessions[i].pid);
+        }
+        // The desktop is recorded whole, but a game on it still gets its own audio track so it
+        // can be mixed and judged separately from everything else.
+        if desktop_all && let Some(i) = focused {
+            let gone = self.sessions[i]
+                .game_proc
+                .as_ref()
+                .is_some_and(|p| p.exited());
+            if gone {
+                self.sessions[i].set_audio_pid(&self.ctx, 0, None);
+            }
+            if let Some(h) = fg
+                && fg_pid != 0
+                && fg_pid != self.sessions[i].audio_pid
+                && let Some(pid) = self.real_game(h)
+            {
+                let proc = winutil::Process::open(pid);
+                self.sessions[i].set_audio_pid(&self.ctx, pid, proc);
+            }
         }
         for (i, s) in self.sessions.iter_mut().enumerate() {
             let want = focused == Some(i) && !self.user_paused && !s.ended;
@@ -1066,6 +1174,10 @@ impl Worker {
                 if s.rec.is_none() {
                     s.resume(&self.ctx, s.hwnd);
                 }
+                // Only "when a game is focused" goes dark on tabbing out; the others keep
+                // recording whatever the game window offers.
+                let away = when == RecordWhen::GameFocused && s.pid != 0 && fg_pid != s.pid;
+                s.set_away(&mut self.ctx, away);
             } else {
                 s.pause(&mut self.ctx);
             }
@@ -1111,7 +1223,7 @@ impl Worker {
         let key = AudioKey::of(&new);
         for s in &mut self.sessions {
             let weights = self.ctx.learned.weights(&s.id);
-            let pid = s.pid;
+            let pid = s.audio_pid;
             let Some(rec) = s.rec.as_mut() else { continue };
             rec.detector.configure(new.sensitivity, weights);
             if rec.audio_key != key {

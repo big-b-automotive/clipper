@@ -22,7 +22,7 @@ Windows 11, 64-bit. Download from the [latest release](https://github.com/big-b-
 - `Clipper-X.Y.Z-setup.exe` installs for your user only (no admin rights) and updates itself.
 - `Clipper-X.Y.Z.zip` is the portable version: unzip anywhere and run `clipper.exe`.
 
-Both include FFmpeg and the voice model. The installer is not code-signed, so Windows SmartScreen may warn on first run. `SHA256SUMS` lists checksums if you want to verify the download.
+Everything Clipper needs is included, so there's nothing else to set up. The installer is not code-signed, so Windows SmartScreen may warn on first run.
 
 ## Your files
 Clips are saved to `Videos\Clipper` and settings to `%APPDATA%\Clipper`. Uninstalling keeps both.

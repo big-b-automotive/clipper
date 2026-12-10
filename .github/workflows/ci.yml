@@ -1,17 +1,13 @@
-# Checks the Rust workspace. Runs only when something under app/ changes, so website/ edits
-# (and anything else outside app/) cost nothing.
+# Checks the Rust workspace. Runs on pull requests that touch app/, or by hand. Not on every push:
+# the Windows test job takes about 10 minutes, and release.yml runs the tests again before publishing.
 name: ci
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "app/**"
-      - ".github/workflows/ci.yml"
   pull_request:
     paths:
       - "app/**"
       - ".github/workflows/ci.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read

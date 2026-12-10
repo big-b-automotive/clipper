@@ -2,8 +2,8 @@
 //!
 //! The thread only ever receives audio that the voice-likelihood gate lets through (plus a
 //! pre-roll and a hangover), so a quiet or music-only session costs nothing here.
-//! Everything except the sherpa calls is pure and unit tested. The sherpa part cannot be
-//! tested without a model, and none is bundled.
+//! Everything except the sherpa calls is pure and unit tested. The sherpa part is
+//! covered by the ignored `real_model` test, which needs a model.
 
 use crate::tokenizer::{Vocab, keyword_line};
 use clipper_core::{
@@ -24,6 +24,12 @@ pub const KWS_RATE: i32 = 16_000;
 pub const VOICE_THRESHOLD: f32 = 0.3;
 const PREROLL_CHUNKS: usize = 5; // 0.5 s
 const HANGOVER_CHUNKS: usize = 10; // 1 s
+/// Boost for paths matching a phrase, and the confidence a match needs.
+const KEYWORD_SCORE: f32 = 1.0;
+const KEYWORD_THRESHOLD: f32 = 0.25;
+/// How far decoding typically trails the end of a phrase (model chunk plus look-ahead).
+const DECODE_LAG_S: f64 = 0.5;
+const DEFAULT_SPAN_S: f64 = 0.8;
 const DEDUPE_US: i64 = 3 * SECOND;
 const MAX_PENDING_HITS: usize = 256;
 
@@ -335,7 +341,7 @@ impl Engine for Sherpa {
             if let Some(r) = self.0.get_result(s)
                 && !r.keyword.is_empty()
             {
-                let start = hit_start_seconds(r.start_time, &r.timestamps, fed_s);
+                let start = hit_start_seconds(&r.timestamps, fed_s);
                 found.push((r.keyword, start));
                 self.0.reset(s);
             }
@@ -507,6 +513,15 @@ impl Drop for Kws {
 }
 
 fn create_spotter(files: &ModelFiles, keywords: &str) -> Option<sherpa_onnx::KeywordSpotter> {
+    create_spotter_with(files, keywords, KEYWORD_SCORE, KEYWORD_THRESHOLD)
+}
+
+fn create_spotter_with(
+    files: &ModelFiles,
+    keywords: &str,
+    score: f32,
+    threshold: f32,
+) -> Option<sherpa_onnx::KeywordSpotter> {
     let mut cfg = sherpa_onnx::KeywordSpotterConfig::default();
     let s = |p: &Path| Some(p.to_string_lossy().into_owned());
     cfg.model_config.transducer.encoder = s(&files.encoder);
@@ -515,6 +530,8 @@ fn create_spotter(files: &ModelFiles, keywords: &str) -> Option<sherpa_onnx::Key
     cfg.model_config.tokens = s(&files.tokens);
     cfg.model_config.num_threads = 1;
     cfg.keywords_buf = Some(keywords.to_string());
+    cfg.keywords_score = score;
+    cfg.keywords_threshold = threshold;
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         sherpa_onnx::KeywordSpotter::create(&cfg)
     }))
@@ -545,17 +562,14 @@ fn run(
     }
 }
 
-/// Start of the phrase in seconds since the stream began: the model's own start time if it
-/// gave one, else its first token time, else a guess one second back from "now".
-pub fn hit_start_seconds(start_time: f32, timestamps: &[f32], fed_s: f64) -> f64 {
-    let s = if start_time > 0.0 {
-        f64::from(start_time)
-    } else if let Some(&t) = timestamps.first() {
-        f64::from(t)
-    } else {
-        fed_s - 1.0
+/// Start of the phrase in seconds since the stream began, estimated back from "now".
+/// The model's timestamps restart after every hit, so only their span can be trusted.
+pub fn hit_start_seconds(timestamps: &[f32], fed_s: f64) -> f64 {
+    let span = match (timestamps.first(), timestamps.last()) {
+        (Some(a), Some(b)) if b > a => f64::from(b - a),
+        _ => DEFAULT_SPAN_S,
     };
-    s.clamp(0.0, fed_s.max(0.0))
+    (fed_s - span - DECODE_LAG_S).clamp(0.0, fed_s.max(0.0))
 }
 
 /// Labels are `k<index>`, possibly with a leading `@`.
@@ -747,12 +761,16 @@ mod tests {
     }
 
     #[test]
-    fn hit_start_fallbacks() {
-        assert_eq!(hit_start_seconds(2.5, &[], 10.0), 2.5);
-        assert_eq!(hit_start_seconds(0.0, &[3.0, 3.2], 10.0), 3.0);
-        assert_eq!(hit_start_seconds(0.0, &[], 10.0), 9.0);
-        assert_eq!(hit_start_seconds(0.0, &[], 0.4), 0.0);
-        assert_eq!(hit_start_seconds(50.0, &[], 10.0), 10.0);
+    fn hit_start_counts_back_from_now() {
+        let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-3, "{a} vs {b}");
+        // Timestamps relative to an earlier reset must not matter, only their span.
+        close(hit_start_seconds(&[0.5, 1.5], 40.0), 38.5);
+        close(hit_start_seconds(&[38.0, 39.0], 40.0), 38.5);
+        close(
+            hit_start_seconds(&[], 10.0),
+            10.0 - DEFAULT_SPAN_S - DECODE_LAG_S,
+        );
+        close(hit_start_seconds(&[], 0.4), 0.0);
     }
 
     #[test]
@@ -892,5 +910,75 @@ mod tests {
             "{tracks:?}"
         );
         assert_eq!(sp.engine.fed.borrow().len(), 2);
+    }
+
+    /// Manual check against a real model, through the same features, gate and resampler as
+    /// live audio. `CLIPPER_KWS_DIR`: model. `CLIPPER_KWS_PCM`: folder of 48 kHz mono s16le
+    /// files; names starting `p_` should hit, others should not.
+    #[test]
+    #[ignore = "needs a model and recordings"]
+    fn real_model() {
+        let dir = PathBuf::from(std::env::var("CLIPPER_KWS_DIR").unwrap());
+        let files = find_model(&dir).unwrap();
+        let tokens = std::fs::read_to_string(&files.tokens).unwrap();
+        assert!(validate_model(&files, &tokens));
+        let phrases = clipper_core::config::Config::default().phrases;
+        let (keywords, _) = build_keywords(&Vocab::parse(&tokens), &phrases);
+        println!("{keywords}");
+        let mut pcm: Vec<PathBuf> = std::fs::read_dir(std::env::var("CLIPPER_KWS_PCM").unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        pcm.sort();
+        for score in [KEYWORD_SCORE] {
+            for threshold in [0.1, 0.25] {
+                let mut busy = std::time::Duration::ZERO;
+                let (mut hit, mut want, mut wrong, mut secs) = (0, 0, 0, 0.0);
+                let mut notes = Vec::new();
+                for path in &pcm {
+                    let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+                    let spotter = create_spotter_with(&files, &keywords, score, threshold).unwrap();
+                    let mut sp = Spotting::new(Sherpa(spotter), phrases.clone());
+                    let mono: Vec<f32> = std::fs::read(path)
+                        .unwrap()
+                        .chunks_exact(2)
+                        .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0)
+                        .collect();
+                    secs += mono.len() as f32 / 48_000.0;
+                    let mut an = crate::features::Analyzer::new();
+                    let mut hits = Vec::new();
+                    let began = std::time::Instant::now();
+                    for (n, c) in mono.chunks_exact(4800).enumerate() {
+                        let end = (n + 1) * 4800;
+                        let voice = an.analyze(&mono[end.saturating_sub(12_000)..end]).voice;
+                        hits.extend(sp.process(Feed {
+                            track: Track::Mic,
+                            t: n as i64 * 100_000,
+                            mono48: c.to_vec(),
+                            voice,
+                        }));
+                    }
+                    busy += began.elapsed();
+                    let got: Vec<String> = hits
+                        .iter()
+                        .map(|h| format!("{}@{:.1}", h.phrase, h.t as f64 / 1e6))
+                        .collect();
+                    if name.starts_with("p_") {
+                        want += 1;
+                        hit += usize::from(!hits.is_empty());
+                    } else {
+                        wrong += hits.len();
+                    }
+                    notes.push(format!("{name}: {got:?}"));
+                }
+                println!(
+                    "score {score} thr {threshold}: {hit}/{want} caught, {wrong} false, {:.1}x realtime",
+                    secs / busy.as_secs_f32()
+                );
+                if threshold == KEYWORD_THRESHOLD {
+                    println!("{}", notes.join("\n"));
+                }
+            }
+        }
     }
 }

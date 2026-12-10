@@ -24,4 +24,4 @@
 - Debug builds take several GB; delete `target/debug` when disk is short.
 
 ## Not yet verified
-Real games (especially with anti-cheat or exclusive fullscreen), microphone capture, phrase spotting with a real model, automatic triggers in live play, the on-screen toast and tray menu, and pause/resume on focus changes.
+Real games (especially with anti-cheat or exclusive fullscreen), microphone capture, phrase spotting with real voices (synthesized speech works), automatic triggers in live play, the on-screen toast and tray menu, and pause/resume on focus changes.

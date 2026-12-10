@@ -1,0 +1,905 @@
+//! The worker thread: game detection, session lifecycle, the 250 ms detection loop, saving,
+//! status, config reload and library cleanup. It is the only owner of recording state.
+
+use crate::{
+    detect::{self, Lists},
+    saver::{SaveJob, Saver, TRACK_ORDER, audio_window},
+    shared::{Event, Hotkeys, IconState, Shared, ToastReq, TrayInfo, WM_HOTKEYS_CHANGED,
+        WM_SHOW_TOAST, WM_TRAY_UPDATE, WM_WORKER_DONE},
+    sound, winutil,
+};
+use clipper_audio::{AudioConfig, AudioRecorder};
+use clipper_core::{
+    clock::now_us,
+    config::{Config, Phrase},
+    detector::{Action, Detector},
+    devlog::{DevLog, Entry},
+    learning::Learned,
+    library,
+    paths,
+    status::Status,
+    types::{AudioFeat, ClipRequest, FeatureFrame, PhraseRole, Track, VideoFeat},
+};
+use clipper_video::{VideoConfig, VideoRecorder};
+use std::{
+    collections::HashMap,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const TICK: Duration = Duration::from_millis(250);
+const POLL: Duration = Duration::from_secs(1);
+const STATUS_EVERY: Duration = Duration::from_secs(2);
+const CLEANUP_EVERY: Duration = Duration::from_secs(3600);
+const VIDEO_BITRATE: u32 = 15_000_000;
+const SILENT: AudioFeat = AudioFeat { rms_db: -100.0, flux: 0.0, voice: 0.0 };
+
+#[derive(Clone, Debug, Default)]
+pub struct Opts {
+    /// Treat this window as the focused game regardless of focus (testing).
+    pub record_hwnd: Option<isize>,
+    pub test_save_after: Option<Duration>,
+    pub exit_after: Option<Duration>,
+}
+
+pub fn hotkeys_for(cfg: &Config) -> Hotkeys {
+    Hotkeys {
+        save: cfg.save_hotkey,
+        mark: cfg.developer_mode.then_some(cfg.mark_hotkey),
+    }
+}
+
+/// Settings that require restarting audio capture when they change.
+#[derive(Clone, PartialEq)]
+struct AudioKey {
+    mic: bool,
+    chat: bool,
+    chat_apps: Vec<String>,
+    phrases: Vec<Phrase>,
+}
+
+impl AudioKey {
+    fn of(c: &Config) -> Self {
+        Self {
+            mic: c.record_mic,
+            chat: c.record_chat,
+            chat_apps: c.chat_apps.clone(),
+            phrases: c.phrases.clone(),
+        }
+    }
+}
+
+/// Exponential backoff for restarting a failed recorder.
+struct Retry {
+    at: Option<Instant>,
+    backoff: Duration,
+}
+
+impl Retry {
+    fn new() -> Self {
+        Self { at: None, backoff: Duration::from_secs(2) }
+    }
+    fn fail(&mut self, ran_for: Duration) {
+        // A recorder that ran a while before failing gets a fresh, short backoff.
+        if ran_for > Duration::from_secs(30) {
+            self.backoff = Duration::from_secs(2);
+        }
+        self.at = Some(Instant::now() + self.backoff);
+        self.backoff = (self.backoff * 2).min(Duration::from_secs(30));
+    }
+    fn due(&self) -> bool {
+        self.at.is_some_and(|t| Instant::now() >= t)
+    }
+}
+
+struct Rec {
+    video: Option<VideoRecorder>,
+    audio: Option<AudioRecorder>,
+    detector: Detector,
+    devlog: Option<DevLog>,
+    retention: i64,
+    hwnd: isize,
+    video_started: Instant,
+    audio_started: Instant,
+    video_retry: Retry,
+    audio_retry: Retry,
+    video_err: Option<String>,
+    audio_err: Option<String>,
+    audio_key: AudioKey,
+    next_tick: Instant,
+}
+
+struct Session {
+    pid: u32,
+    proc: winutil::Process,
+    hwnd: isize,
+    name: String,
+    id: String,
+    submitted: u32,
+    finished: u32,
+    ok: u32,
+    ended: bool,
+    rec: Option<Rec>,
+    /// Saves whose video is already snapshotted but whose audio waits for the mixer to catch up.
+    deferred: Vec<Deferred>,
+}
+
+struct Deferred {
+    due: Instant,
+    job: SaveJob,
+    window: (i64, i64),
+}
+
+/// The audio mixer cuts chunks ~180 ms behind real time, so audio for "now" is read this much later.
+const AUDIO_SETTLE: Duration = Duration::from_millis(250);
+
+/// Everything sessions need from the rest of the worker.
+struct Ctx {
+    shared: Arc<Shared>,
+    cfg: Config,
+    learned: Learned,
+    saver: Saver,
+    save_problem: Option<String>,
+    own_pid: u32,
+}
+
+fn start_video(hwnd: isize) -> anyhow::Result<VideoRecorder> {
+    VideoRecorder::start(VideoConfig {
+        hwnd,
+        bitrate: VIDEO_BITRATE,
+        spill_dir: paths::spill_dir().join("video"),
+    })
+}
+
+fn start_audio(pid: u32, cfg: &Config) -> anyhow::Result<AudioRecorder> {
+    AudioRecorder::start(AudioConfig {
+        game_pid: pid,
+        record_mic: cfg.record_mic,
+        record_chat: cfg.record_chat,
+        chat_apps: cfg.chat_apps.clone(),
+        phrases: cfg.phrases.clone(),
+        kws_dir: paths::kws_dir(),
+        spill_dir: paths::spill_dir(),
+    })
+}
+
+impl Session {
+    fn notify(&self, ctx: &Ctx) {
+        if ctx.cfg.toast {
+            *ctx.shared.toast.lock() = Some(ToastReq { game: self.name.clone(), hwnd: self.hwnd });
+            ctx.shared.post(WM_SHOW_TOAST);
+        }
+        if ctx.cfg.sound {
+            sound::play_chime();
+        }
+    }
+
+    /// Fresh recorders and a fresh detector: nothing from before the pause is kept.
+    fn resume(&mut self, ctx: &Ctx, hwnd: isize) {
+        let weights = ctx.learned.weights(&self.id);
+        let mut devlog = None;
+        if ctx.cfg.developer_mode {
+            match DevLog::create(&self.id, ctx.cfg.sensitivity) {
+                Ok((l, p)) => {
+                    tracing::info!("developer log: {}", p.display());
+                    devlog = Some(l);
+                }
+                Err(e) => tracing::warn!("developer log unavailable: {e}"),
+            }
+        }
+        let mut rec = Rec {
+            video: None,
+            audio: None,
+            detector: Detector::new(ctx.cfg.sensitivity, weights),
+            devlog,
+            retention: clipper_core::ring::RAM_US,
+            hwnd,
+            video_started: Instant::now(),
+            audio_started: Instant::now(),
+            video_retry: Retry::new(),
+            audio_retry: Retry::new(),
+            video_err: None,
+            audio_err: None,
+            audio_key: AudioKey::of(&ctx.cfg),
+            next_tick: Instant::now() + TICK,
+        };
+        Self::start_audio_into(&mut rec, self.pid, &ctx.cfg);
+        Self::start_video_into(&mut rec);
+        tracing::info!("recording {} (pid {})", self.name, self.pid);
+        self.rec = Some(rec);
+    }
+
+    fn start_video_into(rec: &mut Rec) {
+        match start_video(rec.hwnd) {
+            Ok(v) => {
+                v.set_retention(rec.retention);
+                rec.video = Some(v);
+                rec.video_err = None;
+                rec.video_retry.at = None;
+            }
+            Err(e) => {
+                tracing::warn!("video start failed: {e:#}");
+                rec.video_err = Some(format!("{e:#}"));
+                rec.video_retry.fail(Duration::ZERO);
+            }
+        }
+        rec.video_started = Instant::now();
+    }
+
+    fn start_audio_into(rec: &mut Rec, pid: u32, cfg: &Config) {
+        match start_audio(pid, cfg) {
+            Ok(a) => {
+                a.set_retention(rec.retention);
+                rec.audio = Some(a);
+                rec.audio_err = None;
+                rec.audio_retry.at = None;
+            }
+            Err(e) => {
+                // Video keeps recording; an audio-less clip beats no clip.
+                tracing::warn!("audio start failed: {e:#}");
+                rec.audio_err = Some(format!("{e:#}"));
+                rec.audio_retry.fail(Duration::ZERO);
+            }
+        }
+        rec.audio_started = Instant::now();
+    }
+
+    /// Stops capturing. Pending moments are resolved and snapshotted first, because the
+    /// rings die with the recorders.
+    fn pause(&mut self, ctx: &mut Ctx) {
+        let Some(rec) = self.rec.as_mut() else { return };
+        let actions = rec.detector.flush(now_us());
+        self.handle_actions(ctx, actions, false, false);
+        // Privacy teardown must not wait for the mixer: take the audio that exists now.
+        self.flush_deferred(ctx, true);
+        // Dropping the recorders is what actually stops screen and microphone capture.
+        self.rec = None;
+        tracing::info!("paused {}", self.name);
+    }
+
+    fn handle_actions(&mut self, ctx: &mut Ctx, actions: Vec<Action>, manual: bool, defer: bool) {
+        let mut retention = None;
+        for a in actions {
+            match a {
+                // Applied after the batch: a shrink listed before a Save must not eat the
+                // start of that clip, so every Save is snapshotted first.
+                Action::SetRetention(us) => retention = Some(us),
+                Action::Detected { .. } => {
+                    if manual || ctx.cfg.auto_clip {
+                        self.notify(ctx);
+                    }
+                }
+                Action::Save(req) => {
+                    if manual || ctx.cfg.auto_clip {
+                        self.save(ctx, req, defer);
+                    }
+                }
+            }
+        }
+        if let (Some(us), Some(rec)) = (retention, self.rec.as_mut()) {
+            rec.retention = us;
+            if let Some(v) = &rec.video {
+                v.set_retention(us);
+            }
+            if let Some(a) = &rec.audio {
+                a.set_retention(us);
+            }
+        }
+    }
+
+    fn save(&mut self, ctx: &mut Ctx, req: ClipRequest, defer: bool) {
+        let Some(rec) = self.rec.as_mut() else { return };
+        if let Some(l) = rec.devlog.as_mut() {
+            l.write(&Entry::Clip(req.clone()));
+        }
+        let Some(video) = rec.video.as_ref() else {
+            tracing::warn!("clip requested but video is not recording");
+            ctx.save_problem = Some("A clip was missed because video capture is down".into());
+            return;
+        };
+        let chunks = match video.snapshot(req.start, req.end) {
+            Ok(c) if !c.is_empty() => c,
+            Ok(_) => {
+                ctx.save_problem = Some("A clip was missed: the video buffer was empty".into());
+                return;
+            }
+            Err(e) => {
+                tracing::error!("video snapshot failed: {e:#}");
+                ctx.save_problem = Some(format!("A clip could not be read from the buffer: {e:#}"));
+                return;
+            }
+        };
+        // The clip really starts at the first chunk (a keyframe at or before the request), and
+        // audio must cover exactly the same span to stay in sync.
+        let (a0, a1) = audio_window(chunks[0].t, chunks.len());
+        let job = SaveJob {
+            game_id: self.id.clone(),
+            game_name: self.name.clone(),
+            req,
+            video: chunks,
+            audio: Default::default(),
+        };
+        // Counted now so a session that ends meanwhile still waits for this clip.
+        self.submitted += 1;
+        self.deferred.push(Deferred {
+            due: Instant::now() + AUDIO_SETTLE,
+            job,
+            window: (a0, a1),
+        });
+        if !defer {
+            self.flush_deferred(ctx, true);
+        }
+    }
+
+    /// Reads the audio for deferred saves (all of them when `force`) and queues them.
+    fn flush_deferred(&mut self, ctx: &mut Ctx, force: bool) {
+        let now = Instant::now();
+        let (ready, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred)
+            .into_iter()
+            .partition(|d| force || now >= d.due);
+        self.deferred = wait;
+        for mut d in ready {
+            if let Some(a) = self.rec.as_ref().and_then(|r| r.audio.as_ref()) {
+                for (slot, t) in d.job.audio.iter_mut().zip(TRACK_ORDER) {
+                    match a.snapshot(t, d.window.0, d.window.1) {
+                        Ok(pcm) => *slot = pcm,
+                        Err(e) => tracing::warn!("audio {t:?} snapshot failed: {e:#}"),
+                    }
+                }
+            }
+            if !ctx.saver.submit(d.job) {
+                self.submitted = self.submitted.saturating_sub(1);
+            }
+        }
+    }
+
+    fn tick(&mut self, ctx: &mut Ctx) {
+        let pid = self.pid;
+        let Some(rec) = self.rec.as_mut() else { return };
+        rec.next_tick = Instant::now() + TICK;
+        self.flush_deferred(ctx, false);
+        let Some(rec) = self.rec.as_mut() else { return };
+
+        if rec.video.as_ref().is_some_and(|v| v.failed().is_some()) {
+            let err = rec.video.as_ref().and_then(|v| v.failed());
+            tracing::warn!("video failed: {err:?}");
+            rec.video = None;
+            rec.video_err = err;
+            rec.video_retry.fail(rec.video_started.elapsed());
+        }
+        if rec.video.is_none() && rec.video_retry.due() {
+            // The game may have recreated its window.
+            if let Some(fg) = winutil::foreground()
+                && winutil::window_pid(fg) == pid
+            {
+                rec.hwnd = fg;
+            }
+            Self::start_video_into(rec);
+        }
+        if rec.audio.is_none() && rec.audio_retry.due() {
+            Self::start_audio_into(rec, pid, &ctx.cfg);
+        }
+
+        let t = now_us();
+        let mut batches: Vec<(Vec<Action>, bool)> = Vec::new();
+        if let Some(a) = &rec.audio {
+            for hit in a.take_phrases() {
+                if let Some(l) = rec.devlog.as_mut() {
+                    l.write(&Entry::Phrase(hit.clone()));
+                }
+                // A spoken "clip that" is as deliberate as the hotkey, so it survives auto_clip=false.
+                let manual = hit.role == PhraseRole::ClipIt && hit.track == Track::Mic;
+                batches.push((rec.detector.push_phrase(&hit), manual));
+            }
+        }
+        let feat = |tr| rec.audio.as_ref().map_or(SILENT, |a| a.features(tr));
+        let frame = FeatureFrame {
+            t,
+            focused: true,
+            game: feat(Track::Game),
+            chat: feat(Track::Chat),
+            mic: feat(Track::Mic),
+            video: rec.video.as_ref().map_or(VideoFeat::default(), |v| v.features()),
+        };
+        if let Some(l) = rec.devlog.as_mut() {
+            l.write(&Entry::Frame(frame));
+        }
+        batches.push((rec.detector.push_frame(&frame), false));
+        for (actions, manual) in batches {
+            self.handle_actions(ctx, actions, manual, true);
+        }
+    }
+
+    fn hotkey_save(&mut self, ctx: &mut Ctx) {
+        let Some(rec) = self.rec.as_mut() else { return };
+        let t = now_us();
+        if let Some(l) = rec.devlog.as_mut() {
+            l.write(&Entry::Hotkey { t });
+        }
+        let actions = rec.detector.push_hotkey(t);
+        self.handle_actions(ctx, actions, true, true);
+    }
+}
+
+/// Finds ffmpeg next to us first (a bundled copy), then on PATH.
+pub fn find_ffmpeg() -> Option<PathBuf> {
+    let own = winutil::own_dir().map(|d| d.join("ffmpeg.exe"));
+    if let Some(p) = own
+        && p.is_file()
+    {
+        return Some(p);
+    }
+    find_in_path("ffmpeg.exe", std::env::var_os("PATH").as_deref())
+}
+
+pub fn find_in_path(name: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    std::env::split_paths(path?)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+fn mtime(p: &Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Scan, plan and remove on a short-lived low-priority thread, one at a time.
+fn spawn_cleanup(cfg: Config) {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("clipper-cleanup".into()).spawn(move || {
+        let clips = library::scan(&paths::clips_dir());
+        for c in library::plan_cleanup(&clips, &cfg, unix_now()) {
+            match library::remove(&c) {
+                Ok(()) => tracing::info!("cleanup removed {}", c.meta.id),
+                Err(e) => tracing::warn!("cleanup could not remove {}: {e}", c.meta.id),
+            }
+        }
+        RUNNING.store(false, Ordering::SeqCst);
+    });
+    if spawned.is_err() {
+        RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
+fn launch_review(game_id: &str) {
+    let Some(exe) = winutil::own_dir().map(|d| d.join("clipper-app.exe")) else { return };
+    if !exe.exists() {
+        tracing::info!("clipper-app.exe not found; skipping review");
+        return;
+    }
+    // DETACHED_PROCESS: the app outlives us and must not inherit a console.
+    match Command::new(exe).args(["--review", game_id]).creation_flags(0x0000_0008).spawn() {
+        Ok(_) => tracing::info!("opened review for {game_id}"),
+        Err(e) => tracing::warn!("could not open review: {e}"),
+    }
+}
+
+struct Worker {
+    ctx: Ctx,
+    rx: Receiver<Event>,
+    opts: Opts,
+    sessions: Vec<Session>,
+    user_paused: bool,
+    started: Instant,
+    test_save_done: bool,
+    cfg_stamp: (Option<SystemTime>, Option<SystemTime>),
+    last_poll: Instant,
+    last_cfg: Instant,
+    last_status: Option<Instant>,
+    last_cleanup: Instant,
+    last_tray: Option<(String, IconState)>,
+    ffmpeg_ok: bool,
+    last_ffmpeg_check: Instant,
+    modules: HashMap<u32, (Instant, Option<Vec<String>>)>,
+}
+
+pub fn run(shared: Arc<Shared>, rx: Receiver<Event>, opts: Opts) {
+    let cfg = Config::load();
+    let tx = shared.tx.clone();
+    let saver = Saver::start(find_ffmpeg, move |game, r| {
+        let _ = tx.send(Event::SaveDone(game, r));
+    });
+    let saver = match saver {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!("cannot start saver: {e:#}");
+            shared.post(WM_WORKER_DONE);
+            return;
+        }
+    };
+    let now = Instant::now();
+    let mut w = Worker {
+        ctx: Ctx {
+            shared: shared.clone(),
+            learned: Learned::load(),
+            cfg,
+            saver,
+            save_problem: None,
+            own_pid: std::process::id(),
+        },
+        rx,
+        opts,
+        sessions: Vec::new(),
+        user_paused: false,
+        started: now,
+        test_save_done: false,
+        cfg_stamp: (mtime(&paths::config_file()), mtime(&paths::learned_file())),
+        last_poll: now - POLL,
+        last_cfg: now,
+        last_status: None,
+        last_cleanup: now,
+        last_tray: None,
+        ffmpeg_ok: find_ffmpeg().is_some(),
+        last_ffmpeg_check: now,
+        modules: HashMap::new(),
+    };
+    spawn_cleanup(w.ctx.cfg.clone());
+    w.main_loop();
+    w.shutdown();
+    // Dropping waits for queued saves, so the UI only quits once nothing is half-written.
+    drop(w);
+    shared.post(WM_WORKER_DONE);
+}
+
+impl Worker {
+    fn recording(&self) -> bool {
+        self.sessions.iter().any(|s| s.rec.is_some())
+    }
+
+    fn main_loop(&mut self) {
+        loop {
+            let now = Instant::now();
+            let next = self
+                .sessions
+                .iter()
+                .filter_map(|s| s.rec.as_ref().map(|r| r.next_tick))
+                .min()
+                .map_or(POLL, |t| t.saturating_duration_since(now));
+            // The short wait is only used while recording; idle wakes once a second.
+            let wait = next.min(POLL).max(Duration::from_millis(5));
+            match self.rx.recv_timeout(wait) {
+                Ok(ev) => {
+                    if self.on_event(ev) {
+                        return;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            while let Ok(ev) = self.rx.try_recv() {
+                if self.on_event(ev) {
+                    return;
+                }
+            }
+            if self.step() {
+                return;
+            }
+        }
+    }
+
+    /// Returns true to quit.
+    fn on_event(&mut self, ev: Event) -> bool {
+        match ev {
+            Event::Quit => return true,
+            Event::SaveHotkey => {
+                // Nothing recording means nothing to save: a no-op by design.
+                if !self.user_paused {
+                    for s in &mut self.sessions {
+                        if s.rec.is_some() {
+                            s.hotkey_save(&mut self.ctx);
+                        }
+                    }
+                }
+            }
+            Event::MarkHotkey => {
+                if self.ctx.cfg.developer_mode {
+                    for s in &mut self.sessions {
+                        if let Some(l) = s.rec.as_mut().and_then(|r| r.devlog.as_mut()) {
+                            l.write(&Entry::Mark { t: now_us() });
+                            if self.ctx.cfg.sound {
+                                sound::play_tick();
+                            }
+                        }
+                    }
+                }
+            }
+            Event::TogglePause => {
+                self.user_paused = !self.user_paused;
+                self.ctx.shared.paused.store(self.user_paused, Ordering::SeqCst);
+                tracing::info!("user paused: {}", self.user_paused);
+                if self.user_paused {
+                    for s in &mut self.sessions {
+                        s.pause(&mut self.ctx);
+                    }
+                }
+                self.last_status = None;
+            }
+            Event::SaveDone(game, r) => {
+                let found = self.sessions.iter_mut().find(|s| s.id == game && s.finished < s.submitted);
+                if let Some(s) = found {
+                    s.finished += 1;
+                    if r.is_ok() {
+                        s.ok += 1;
+                    }
+                }
+                match r {
+                    Ok(_) => {
+                        self.ctx.save_problem = None;
+                        spawn_cleanup(self.ctx.cfg.clone());
+                    }
+                    Err(e) => {
+                        let short: String = e.chars().take(160).collect();
+                        self.ctx.save_problem = Some(format!("A clip could not be saved: {short}"));
+                    }
+                }
+                self.last_status = None;
+            }
+        }
+        false
+    }
+
+    fn step(&mut self) -> bool {
+        let now = Instant::now();
+        if self.opts.exit_after.is_some_and(|d| self.started.elapsed() >= d) {
+            return true;
+        }
+        if !self.test_save_done
+            && self.opts.test_save_after.is_some_and(|d| self.started.elapsed() >= d)
+        {
+            self.test_save_done = true;
+            return self.on_event(Event::SaveHotkey);
+        }
+        if now.duration_since(self.last_cfg) >= Duration::from_secs(1) {
+            self.last_cfg = now;
+            self.reload_config();
+        }
+        if now.duration_since(self.last_cleanup) >= CLEANUP_EVERY {
+            self.last_cleanup = now;
+            spawn_cleanup(self.ctx.cfg.clone());
+        }
+        if !self.ffmpeg_ok && now.duration_since(self.last_ffmpeg_check) >= Duration::from_secs(10) {
+            self.last_ffmpeg_check = now;
+            self.ffmpeg_ok = find_ffmpeg().is_some();
+        }
+        // While recording, focus is checked on every wake so that losing focus stops capture
+        // within a quarter second; idle it is once a second.
+        if self.recording() || now.duration_since(self.last_poll) >= POLL {
+            self.last_poll = now;
+            self.update_sessions();
+        }
+        for s in &mut self.sessions {
+            if s.rec.as_ref().is_some_and(|r| now >= r.next_tick) {
+                s.tick(&mut self.ctx);
+            }
+        }
+        if self.last_status.is_none_or(|t| now.duration_since(t) >= STATUS_EVERY) {
+            self.last_status = Some(now);
+            self.write_outputs();
+        }
+        false
+    }
+
+    fn focus_hwnd(&self) -> Option<isize> {
+        match self.opts.record_hwnd {
+            Some(h) => winutil::window_exists(h).then_some(h),
+            None => winutil::foreground(),
+        }
+    }
+
+    fn module_list(&mut self, pid: u32) -> Option<Vec<String>> {
+        let now = Instant::now();
+        self.modules.retain(|_, (t, _)| now.duration_since(*t) < Duration::from_secs(30));
+        self.modules
+            .entry(pid)
+            .or_insert_with(|| (now, winutil::module_names(pid)))
+            .1
+            .clone()
+    }
+
+    fn detect(&mut self, hwnd: isize) -> Option<Session> {
+        let pid = winutil::window_pid(hwnd);
+        if pid == 0 || pid == self.ctx.own_pid {
+            return None;
+        }
+        let forced = self.opts.record_hwnd == Some(hwnd);
+        let path = winutil::image_path(pid)?;
+        if !forced {
+            let mut f = winutil::facts(hwnd, false)?;
+            let cfg = &self.ctx.cfg;
+            let lists = Lists { games: &cfg.games, ignored: &cfg.ignored, own_pid: self.ctx.own_pid };
+            if detect::wants_modules(&lists, &f) {
+                f.modules = self.module_list(pid);
+            }
+            let cfg = &self.ctx.cfg;
+            let lists = Lists { games: &cfg.games, ignored: &cfg.ignored, own_pid: self.ctx.own_pid };
+            if !detect::is_game(&lists, &f) {
+                return None;
+            }
+        }
+        let proc = winutil::Process::open(pid)?;
+        let stem = path.file_stem()?.to_string_lossy().into_owned();
+        let name = winutil::display_name(&path).unwrap_or_else(|| stem.clone());
+        tracing::info!("game detected: {name} ({stem}, pid {pid})");
+        Some(Session {
+            pid,
+            proc,
+            hwnd,
+            name,
+            id: detect::game_id(&stem),
+            submitted: 0,
+            finished: 0,
+            ok: 0,
+            ended: false,
+            rec: None,
+            deferred: Vec::new(),
+        })
+    }
+
+    fn update_sessions(&mut self) {
+        for s in &mut self.sessions {
+            if !s.ended && s.proc.exited() {
+                tracing::info!("{} exited", s.name);
+                s.pause(&mut self.ctx);
+                s.ended = true;
+            }
+        }
+        let fg = self.focus_hwnd();
+        let fg_pid = fg.map_or(0, winutil::window_pid);
+        let mut focused = self.sessions.iter().position(|s| !s.ended && s.pid == fg_pid);
+        if focused.is_none()
+            && !self.user_paused
+            && let Some(h) = fg
+            && let Some(s) = self.detect(h)
+        {
+            self.sessions.push(s);
+            focused = Some(self.sessions.len() - 1);
+        }
+        for (i, s) in self.sessions.iter_mut().enumerate() {
+            let want = focused == Some(i) && !self.user_paused && !s.ended;
+            if want {
+                if let Some(h) = fg {
+                    s.hwnd = h;
+                }
+                if s.rec.is_none() {
+                    s.resume(&self.ctx, fg.unwrap_or(s.hwnd));
+                }
+            } else {
+                s.pause(&mut self.ctx);
+            }
+        }
+        // A finished session waits for its last save before opening the review.
+        let mut i = 0;
+        while i < self.sessions.len() {
+            let s = &self.sessions[i];
+            if s.ended && s.finished >= s.submitted {
+                if s.ok > 0 {
+                    launch_review(&s.id);
+                }
+                self.sessions.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    fn reload_config(&mut self) {
+        let stamp = (mtime(&paths::config_file()), mtime(&paths::learned_file()));
+        if stamp == self.cfg_stamp {
+            return;
+        }
+        let cfg_changed = stamp.0 != self.cfg_stamp.0;
+        let learned_changed = stamp.1 != self.cfg_stamp.1;
+        self.cfg_stamp = stamp;
+        if learned_changed {
+            self.ctx.learned = Learned::load();
+        }
+        let fresh = if cfg_changed { Config::load() } else { self.ctx.cfg.clone() };
+        let old = std::mem::replace(&mut self.ctx.cfg, fresh);
+        let new = self.ctx.cfg.clone();
+        tracing::info!("config reloaded");
+        if hotkeys_for(&old) != hotkeys_for(&new) {
+            *self.ctx.shared.hotkeys.lock() = hotkeys_for(&new);
+            self.ctx.shared.post(WM_HOTKEYS_CHANGED);
+        }
+        let key = AudioKey::of(&new);
+        for s in &mut self.sessions {
+            let weights = self.ctx.learned.weights(&s.id);
+            let pid = s.pid;
+            let Some(rec) = s.rec.as_mut() else { continue };
+            rec.detector.configure(new.sensitivity, weights);
+            if rec.audio_key != key {
+                // Dropping first releases the mic before the new settings take effect.
+                rec.audio = None;
+                rec.audio_key = key.clone();
+                Session::start_audio_into(rec, pid, &new);
+            }
+            if new.developer_mode && rec.devlog.is_none() {
+                rec.devlog = DevLog::create(&s.id, new.sensitivity).ok().map(|(l, _)| l);
+            } else if !new.developer_mode {
+                rec.devlog = None;
+            }
+        }
+        if old.expire_days != new.expire_days || old.library_cap_gb != new.library_cap_gb {
+            spawn_cleanup(new);
+        }
+        self.last_status = None;
+    }
+
+    fn problems(&self) -> Option<String> {
+        let mut p: Vec<String> = Vec::new();
+        if !self.ffmpeg_ok {
+            p.push("FFmpeg was not found. Install it or add it to PATH to save clips".into());
+        }
+        if let Some(h) = self.ctx.shared.hotkey_problem.lock().clone() {
+            p.push(h);
+        }
+        if let Some(s) = &self.ctx.save_problem {
+            p.push(s.clone());
+        }
+        for r in self.sessions.iter().filter_map(|s| s.rec.as_ref()) {
+            if r.video.is_none()
+                && let Some(e) = &r.video_err
+            {
+                p.push(format!("Video capture problem: {e}"));
+            }
+            match (&r.audio, &r.audio_err) {
+                (Some(a), _) => p.extend(a.problem()),
+                (None, Some(e)) => p.push(format!("Audio capture problem: {e}")),
+                _ => {}
+            }
+        }
+        (!p.is_empty()).then(|| p.join("; "))
+    }
+
+    fn write_outputs(&mut self) {
+        let active = self.sessions.iter().find(|s| s.rec.is_some());
+        let status = Status {
+            updated_unix: unix_now(),
+            recording: active.map(|s| s.name.clone()),
+            paused: self.user_paused,
+            problem: self.problems(),
+            phrases_active: active
+                .and_then(|s| s.rec.as_ref())
+                .and_then(|r| r.audio.as_ref())
+                .is_some_and(|a| a.phrases_active()),
+        };
+        if let Err(e) = paths::write_json(&paths::status_file(), &status) {
+            tracing::warn!("status write failed: {e:#}");
+        }
+        let (tip, icon) = match (&status.recording, self.user_paused) {
+            (_, true) => ("Clipper - paused".to_string(), IconState::Paused),
+            (Some(g), _) => (format!("Clipper - recording {g}"), IconState::Recording),
+            _ => ("Clipper - waiting for a game".to_string(), IconState::Idle),
+        };
+        if self.last_tray.as_ref() != Some(&(tip.clone(), icon)) {
+            *self.ctx.shared.tray.lock() = TrayInfo { tip: tip.clone(), icon };
+            self.last_tray = Some((tip, icon));
+            self.ctx.shared.post(WM_TRAY_UPDATE);
+        }
+    }
+
+    fn shutdown(&mut self) {
+        // Pending moments are saved on the way out; dropping Ctx then waits for the saver.
+        for s in &mut self.sessions {
+            s.pause(&mut self.ctx);
+        }
+        self.ctx.shared.tray.lock().tip = "Clipper".into();
+        let _ = paths::write_json(
+            &paths::status_file(),
+            &Status { updated_unix: 0, ..Status::default() },
+        );
+    }
+}

@@ -941,15 +941,17 @@ mod tests {
                     let mut sp = Spotting::new(Sherpa(spotter), phrases.clone());
                     let mono: Vec<f32> = std::fs::read(path)
                         .unwrap()
-                        .chunks_exact(2)
-                        .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0)
                         .collect();
                     secs += mono.len() as f32 / 48_000.0;
                     let mut an = crate::features::Analyzer::new();
                     let mut hits = Vec::new();
                     let began = std::time::Instant::now();
-                    for (n, c) in mono.chunks_exact(4800).enumerate() {
-                        let end = (n + 1) * 4800;
+                    for (n, c) in mono.chunks(4800).enumerate() {
+                        let end = n * 4800 + c.len();
                         let voice = an.analyze(&mono[end.saturating_sub(12_000)..end]).voice;
                         hits.extend(sp.process(Feed {
                             track: Track::Mic,

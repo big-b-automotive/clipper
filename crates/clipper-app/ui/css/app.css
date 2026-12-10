@@ -302,7 +302,7 @@ input { user-select: text; }
   width: 84px; height: 84px; display: grid; place-items: center; margin-bottom: 8px;
   border-radius: 22px; color: var(--accent); background: var(--accent-soft); border: 1px solid rgba(232, 176, 74, 0.25);
 }
-.empty.first .empty-art { width: 92px; height: 92px; }
+.empty-logo { margin-bottom: 8px; }
 
 /* ---------- Player ---------- */
 .player { display: flex; flex-direction: column; background: var(--bg); }

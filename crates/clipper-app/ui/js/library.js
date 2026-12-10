@@ -364,7 +364,7 @@ export function createLibrary({ openClip, goSettings }) {
           : h('button', { class: 'btn', type: 'button', onclick: () => { clearFilters(); store.reviewBanner = false; render(); } }, 'Clear all filters'));
     }
     return h('div', { class: 'empty first' },
-      h('div', { class: 'empty-art' }, h('img', { src: 'img/logo.svg', alt: '', width: 48, height: 48, draggable: false })),
+      h('img', { class: 'empty-logo', src: 'img/logo.svg', alt: '', width: 72, height: 72, draggable: false }),
       h('h2', { text: 'Nothing clipped yet' }),
       h('p', {}, 'Play a game. Clipper watches for the moments you react to and saves them here.'),
       key ? h('p', {}, 'Missed one? Press ', h('kbd', { text: key }), ' to save the last 30 seconds.') : null,

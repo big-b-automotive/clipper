@@ -5,7 +5,6 @@
 
 use crate::detect::Rect;
 use anyhow::{Context, anyhow};
-use windows_numerics::Vector2;
 use std::{cell::RefCell, ffi::c_void, time::Instant};
 use windows::{
     Win32::{
@@ -13,21 +12,21 @@ use windows::{
         Graphics::{
             Direct2D::{
                 Common::{
-                    D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
-                    D2D1_PIXEL_FORMAT,
+                    D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
                 },
                 D2D1_CAP_STYLE_ROUND, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
                 D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
                 D2D1_LINE_JOIN_ROUND, D2D1_RENDER_TARGET_PROPERTIES,
                 D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE,
-                D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-                D2D1CreateFactory, ID2D1Factory, ID2D1SolidColorBrush,
+                D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+                D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Factory,
+                ID2D1SolidColorBrush,
             },
             DirectWrite::{
                 DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+                DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TRIMMING,
+                DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
                 DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
             },
             Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -39,15 +38,16 @@ use windows::{
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, KillTimer, RegisterClassExW, SW_HIDE,
-            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetTimer, SetWindowDisplayAffinity,
-            SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_TIMER, WNDCLASSEXW,
-            WINDOW_DISPLAY_AFFINITY, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-            WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, HWND_TOPMOST,
+            CreateWindowExW, DefWindowProcW, HWND_TOPMOST, KillTimer, RegisterClassExW, SW_HIDE,
+            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetTimer,
+            SetWindowDisplayAffinity, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow,
+            WINDOW_DISPLAY_AFFINITY, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
     core::{PCWSTR, w},
 };
+use windows_numerics::Vector2;
 
 // Layout in DIPs. The margin leaves room for the drop shadow.
 const CARD_W: f32 = 300.0;
@@ -115,14 +115,23 @@ impl Card {
                 return Err(anyhow!("DIB has no pixels"));
             }
             let old = SelectObject(hdc, bmp.into());
-            Ok(Self { hdc, bmp, old, bits, w, h })
+            Ok(Self {
+                hdc,
+                bmp,
+                old,
+                bits,
+                w,
+                h,
+            })
         }
     }
 
     /// BGRA, premultiplied, top-down.
     pub fn pixels(&self) -> &[u8] {
         // SAFETY: the DIB owns `w*h*4` bytes for as long as `self` lives.
-        unsafe { std::slice::from_raw_parts(self.bits.cast::<u8>(), (self.w * self.h * 4) as usize) }
+        unsafe {
+            std::slice::from_raw_parts(self.bits.cast::<u8>(), (self.w * self.h * 4) as usize)
+        }
     }
 }
 
@@ -147,7 +156,12 @@ fn col(hex: u32, a: f32) -> D2D1_COLOR_F {
 }
 
 fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
-    D2D_RECT_F { left: l, top: t, right: r, bottom: b }
+    D2D_RECT_F {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    }
 }
 
 fn text_format(
@@ -158,9 +172,8 @@ fn text_format(
 ) -> anyhow::Result<IDWriteTextFormat> {
     // SAFETY: COM calls on live objects.
     unsafe {
-        let f = g
-            .dw
-            .CreateTextFormat(
+        let f =
+            g.dw.CreateTextFormat(
                 family,
                 None,
                 weight,
@@ -210,9 +223,20 @@ pub fn render(scale: f32, text: &Text) -> anyhow::Result<Card> {
     };
     // SAFETY: COM drawing calls on objects created here; the DC stays selected for the draw.
     unsafe {
-        let rt = g.d2d.CreateDCRenderTarget(&props).context("create render target")?;
-        rt.BindDC(card.hdc, &RECT { left: 0, top: 0, right: w, bottom: h })
-            .context("bind DC")?;
+        let rt = g
+            .d2d
+            .CreateDCRenderTarget(&props)
+            .context("create render target")?;
+        rt.BindDC(
+            card.hdc,
+            &RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            },
+        )
+        .context("bind DC")?;
         // ClearType needs an opaque target; grayscale keeps edges clean over the alpha.
         rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         let brush = |hex: u32, a: f32| -> anyhow::Result<ID2D1SolidColorBrush> {
@@ -235,7 +259,11 @@ pub fn render(scale: f32, text: &Text) -> anyhow::Result<Card> {
             rt.FillRoundedRectangle(&rr, &shadow);
         }
 
-        let body = D2D1_ROUNDED_RECT { rect: rect(x0, y0, x1, y1), radiusX: 14.0, radiusY: 14.0 };
+        let body = D2D1_ROUNDED_RECT {
+            rect: rect(x0, y0, x1, y1),
+            radiusX: 14.0,
+            radiusY: 14.0,
+        };
         rt.FillRoundedRectangle(&body, &brush(0x16161d, 0.97)?);
         let edge = D2D1_ROUNDED_RECT {
             rect: rect(x0 + 0.5, y0 + 0.5, x1 - 0.5, y1 - 0.5),
@@ -246,9 +274,17 @@ pub fn render(scale: f32, text: &Text) -> anyhow::Result<Card> {
 
         // Badge with a check mark.
         let (cx, cy) = (x0 + 14.0 + 21.0, (y0 + y1) / 2.0);
-        let ring = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: 25.0, radiusY: 25.0 };
+        let ring = D2D1_ELLIPSE {
+            point: Vector2 { X: cx, Y: cy },
+            radiusX: 25.0,
+            radiusY: 25.0,
+        };
         rt.FillEllipse(&ring, &brush(0x7c5cff, 0.16)?);
-        let disc = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: 21.0, radiusY: 21.0 };
+        let disc = D2D1_ELLIPSE {
+            point: Vector2 { X: cx, Y: cy },
+            radiusX: 21.0,
+            radiusY: 21.0,
+        };
         rt.FillEllipse(&disc, &brush(0x7c5cff, 1.0)?);
         let style = g.d2d.CreateStrokeStyle(
             &D2D1_STROKE_STYLE_PROPERTIES {
@@ -262,14 +298,32 @@ pub fn render(scale: f32, text: &Text) -> anyhow::Result<Card> {
             None,
         )?;
         let white = brush(0xffffff, 1.0)?;
-        let p = |x: f32, y: f32| Vector2 { X: cx + x, Y: cy + y };
+        let p = |x: f32, y: f32| Vector2 {
+            X: cx + x,
+            Y: cy + y,
+        };
         rt.DrawLine(p(-7.5, 0.5), p(-2.5, 5.5), &white, 3.0, &style);
         rt.DrawLine(p(-2.5, 5.5), p(7.5, -5.0), &white, 3.0, &style);
 
         let tx = cx + 21.0 + 16.0;
-        let title = text_format(&g, w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, 16.0)?;
-        let sub = text_format(&g, w!("Segoe UI Variable Text"), DWRITE_FONT_WEIGHT_NORMAL, 12.5)?;
-        let small = text_format(&g, w!("Segoe UI Variable Text"), DWRITE_FONT_WEIGHT_NORMAL, 11.0)?;
+        let title = text_format(
+            &g,
+            w!("Segoe UI Variable Display"),
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            16.0,
+        )?;
+        let sub = text_format(
+            &g,
+            w!("Segoe UI Variable Text"),
+            DWRITE_FONT_WEIGHT_NORMAL,
+            12.5,
+        )?;
+        let small = text_format(
+            &g,
+            w!("Segoe UI Variable Text"),
+            DWRITE_FONT_WEIGHT_NORMAL,
+            11.0,
+        )?;
         let line = |s: &str, f: &IDWriteTextFormat, t: f32, b: f32, color: ID2D1SolidColorBrush| {
             let u: Vec<u16> = s.encode_utf16().collect();
             rt.DrawText(
@@ -281,9 +335,21 @@ pub fn render(scale: f32, text: &Text) -> anyhow::Result<Card> {
                 DWRITE_MEASURING_MODE_NATURAL,
             );
         };
-        line(text.title, &title, y0 + 11.0, y0 + 35.0, brush(0xffffff, 1.0)?);
+        line(
+            text.title,
+            &title,
+            y0 + 11.0,
+            y0 + 35.0,
+            brush(0xffffff, 1.0)?,
+        );
         line(text.sub, &sub, y0 + 35.0, y0 + 54.0, brush(0xb6b6c6, 1.0)?);
-        line(text.game, &small, y0 + 54.0, y0 + 71.0, brush(0x7d7d8f, 1.0)?);
+        line(
+            text.game,
+            &small,
+            y0 + 54.0,
+            y0 + 71.0,
+            brush(0x7d7d8f, 1.0)?,
+        );
 
         rt.EndDraw(None, None).context("draw toast")?;
     }
@@ -294,7 +360,11 @@ pub fn render(scale: f32, text: &Text) -> anyhow::Result<Card> {
 pub fn write_preview_bmp(path: &std::path::Path, scale: f32) -> anyhow::Result<()> {
     let card = render(
         scale,
-        &Text { title: "Clip saved", sub: "Nice. Clipped.", game: "Hades II" },
+        &Text {
+            title: "Clip saved",
+            sub: "Nice. Clipped.",
+            game: "Hades II",
+        },
     )?;
     let (w, h) = (card.w as usize, card.h as usize);
     let src = card.pixels();
@@ -381,7 +451,8 @@ pub fn create(capturable: bool) -> anyhow::Result<()> {
         .context("create toast window")?;
         if !capturable {
             // Unsupported on very old Windows only; a failure just means the toast may be captured.
-            if SetWindowDisplayAffinity(h, WINDOW_DISPLAY_AFFINITY(WDA_EXCLUDEFROMCAPTURE)).is_err() {
+            if SetWindowDisplayAffinity(h, WINDOW_DISPLAY_AFFINITY(WDA_EXCLUDEFROMCAPTURE)).is_err()
+            {
                 tracing::warn!("toast could not be excluded from capture");
             }
         }
@@ -404,8 +475,19 @@ pub fn show(game: &str, work: Rect, scale: f32) {
         let mut s = s.borrow_mut();
         let st = s.as_mut().ok_or_else(|| anyhow!("toast not created"))?;
         let key = (game.to_string(), (scale * 100.0) as i32);
-        if st.card.as_ref().is_none_or(|(g, sc, _)| (g, *sc) != (&key.0, key.1)) {
-            let card = render(scale, &Text { title: "Clip saved", sub: "Nice. Clipped.", game })?;
+        if st
+            .card
+            .as_ref()
+            .is_none_or(|(g, sc, _)| (g, *sc) != (&key.0, key.1))
+        {
+            let card = render(
+                scale,
+                &Text {
+                    title: "Clip saved",
+                    sub: "Nice. Clipped.",
+                    game,
+                },
+            )?;
             st.card = Some((key.0, key.1, card));
         }
         let card = &st.card.as_ref().ok_or_else(|| anyhow!("no card"))?.2;
@@ -417,7 +499,15 @@ pub fn show(game: &str, work: Rect, scale: f32) {
         st.started = Instant::now();
         // SAFETY: valid window owned by this thread.
         unsafe {
-            let _ = SetWindowPos(st.hwnd, Some(HWND_TOPMOST), x, y, card.w, card.h, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+            let _ = SetWindowPos(
+                st.hwnd,
+                Some(HWND_TOPMOST),
+                x,
+                y,
+                card.w,
+                card.h,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            );
             let _ = ShowWindow(st.hwnd, SW_SHOWNOACTIVATE);
             SetTimer(Some(st.hwnd), TIMER_ID, 16, None);
         }
@@ -461,8 +551,14 @@ fn tick() {
             }
             let Some((_, _, card)) = &st.card else { return };
             let (alpha, off) = animation(ms);
-            let pt = POINT { x: st.pos.0, y: st.pos.1 + (off * st.slide_px) as i32 };
-            let size = SIZE { cx: card.w, cy: card.h };
+            let pt = POINT {
+                x: st.pos.0,
+                y: st.pos.1 + (off * st.slide_px) as i32,
+            };
+            let size = SIZE {
+                cx: card.w,
+                cy: card.h,
+            };
             let src = POINT { x: 0, y: 0 };
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
@@ -500,8 +596,15 @@ mod tests {
 
     #[test]
     fn card_renders_antialiased_with_transparent_corners() {
-        let c = render(1.0, &Text { title: "Clip saved", sub: "Nice. Clipped.", game: "Test" })
-            .expect("render");
+        let c = render(
+            1.0,
+            &Text {
+                title: "Clip saved",
+                sub: "Nice. Clipped.",
+                game: "Test",
+            },
+        )
+        .expect("render");
         let px = c.pixels();
         assert_eq!(px.len(), (c.w * c.h * 4) as usize);
         // Outer corner is fully transparent; card centre is nearly opaque.
@@ -509,6 +612,11 @@ mod tests {
         let mid = ((c.h / 2 * c.w + c.w - 40) * 4 + 3) as usize;
         assert!(px[mid] > 200, "alpha {}", px[mid]);
         // Partial alpha exists, i.e. edges are antialiased.
-        assert!(px.as_chunks::<4>().0.iter().any(|p| p[3] > 10 && p[3] < 245));
+        assert!(
+            px.as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[3] > 10 && p[3] < 245)
+        );
     }
 }

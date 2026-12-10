@@ -3,33 +3,21 @@
 
 use clipper_core::config::{Config, Hotkey};
 
-/// The keyword model needs an ONNX file and its token list; any other file is not a usable model.
-/// Looks one folder deep because model archives usually unpack into a subfolder.
+/// Matches what the recorder needs to load a model: three ONNX parts and a token list, not nested.
 pub fn kws_installed(dir: &std::path::Path) -> bool {
-    fn has(dir: &std::path::Path) -> (bool, bool) {
-        let mut onnx = false;
-        let mut tokens = false;
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().to_lowercase();
-                onnx |= name.ends_with(".onnx");
-                tokens |= name == "tokens.txt";
-            }
-        }
-        (onnx, tokens)
-    }
-    let (mut onnx, mut tokens) = has(dir);
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for e in rd.flatten().filter(|e| e.path().is_dir()) {
-            let (o, t) = has(&e.path());
-            if o && t {
-                return true;
-            }
-            onnx |= o;
-            tokens |= t;
-        }
-    }
-    onnx && tokens
+    let names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_lowercase())
+        .collect();
+    let part = |kind: &str| {
+        names
+            .iter()
+            .any(|n| n.starts_with(kind) && n.ends_with(".onnx"))
+    };
+    names.iter().any(|n| n == "tokens.txt")
+        && ["encoder", "decoder", "joiner"].into_iter().all(part)
 }
 
 const MAX_LIST: usize = 64;
@@ -105,7 +93,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         assert!(!kws_installed(d.path()));
         std::fs::write(d.path().join("readme.txt"), b"x").unwrap();
-        std::fs::write(d.path().join("encoder.onnx"), b"x").unwrap();
+        for f in ["encoder.onnx", "decoder.onnx", "joiner.onnx"] {
+            std::fs::write(d.path().join(f), b"x").unwrap();
+        }
         assert!(!kws_installed(d.path()));
         std::fs::write(d.path().join("tokens.txt"), b"x").unwrap();
         assert!(kws_installed(d.path()));

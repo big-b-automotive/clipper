@@ -8,7 +8,9 @@ pub const MAX_LAG_NS: u64 = 5_000_000_000;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Plan {
     /// Sleep until this many ns after the epoch.
-    Sleep { until_ns: u64 },
+    Sleep {
+        until_ns: u64,
+    },
     /// Emit this many consecutive ticks starting at `next`.
     Emit(u64),
     Fail,
@@ -37,7 +39,12 @@ mod tests {
 
     #[test]
     fn sleeps_until_the_absolute_deadline() {
-        assert_eq!(plan(0, 1), Plan::Sleep { until_ns: 16_666_666 });
+        assert_eq!(
+            plan(0, 1),
+            Plan::Sleep {
+                until_ns: 16_666_666
+            }
+        );
         assert_eq!(plan(10, 0), Plan::Emit(1));
     }
 
@@ -67,7 +74,10 @@ mod tests {
         }
         assert!(seen.iter().enumerate().all(|(i, &n)| n == i as u64));
         // Caught up: the next deadline is in the future again.
-        assert!(matches!(plan(now, next), Plan::Sleep { .. } | Plan::Emit(1)));
+        assert!(matches!(
+            plan(now, next),
+            Plan::Sleep { .. } | Plan::Emit(1)
+        ));
         assert!(now.saturating_sub(deadline_ns(next)) < 50_000_000);
     }
 

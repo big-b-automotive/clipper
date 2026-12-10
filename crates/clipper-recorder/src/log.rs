@@ -26,8 +26,16 @@ impl CappedLog {
             let _ = std::fs::create_dir_all(d);
         }
         let written = std::fs::metadata(&path).map_or(0, |m| m.len());
-        let file = OpenOptions::new().create(true).append(true).open(&path).ok();
-        Self(Arc::new(parking_lot::Mutex::new(Inner { path, file, written })))
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .ok();
+        Self(Arc::new(parking_lot::Mutex::new(Inner {
+            path,
+            file,
+            written,
+        })))
     }
 }
 
@@ -38,7 +46,11 @@ impl Inner {
         let old = self.path.with_extension("log.old");
         let _ = std::fs::remove_file(&old);
         let _ = std::fs::rename(&self.path, &old);
-        self.file = OpenOptions::new().create(true).append(true).open(&self.path).ok();
+        self.file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .ok();
         self.written = 0;
     }
 }
@@ -97,6 +109,11 @@ mod tests {
             w.write_all(&chunk).expect("write");
         }
         assert!(dir.path().join("x.log.old").exists());
-        assert!(std::fs::metadata(dir.path().join("x.log")).expect("meta").len() <= MAX_BYTES + 1);
+        assert!(
+            std::fs::metadata(dir.path().join("x.log"))
+                .expect("meta")
+                .len()
+                <= MAX_BYTES + 1
+        );
     }
 }

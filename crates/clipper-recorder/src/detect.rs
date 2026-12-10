@@ -132,7 +132,12 @@ const NEVER: &[&str] = &[
     "claude.exe",
 ];
 
-const NEVER_CLASSES: &[&str] = &["progman", "workerw", "shell_traywnd", "shell_secondarytraywnd"];
+const NEVER_CLASSES: &[&str] = &[
+    "progman",
+    "workerw",
+    "shell_traywnd",
+    "shell_secondarytraywnd",
+];
 
 const GAME_DIRS: &[&str] = &[
     "\\steamapps\\common\\",
@@ -216,9 +221,7 @@ fn looks_like_app(f: &Facts, modules: &[String]) -> bool {
 }
 
 fn excluded(l: &Lists, f: &Facts) -> bool {
-    f.exe.is_empty()
-        || is_own(&f.exe, f.pid, l.own_pid)
-        || listed(l.ignored, &f.exe)
+    f.exe.is_empty() || is_own(&f.exe, f.pid, l.own_pid) || listed(l.ignored, &f.exe)
 }
 
 pub fn listed(list: &[String], exe: &str) -> bool {
@@ -333,7 +336,10 @@ mod tests {
 
     #[test]
     fn fullscreen_in_library_path_is_a_game_even_if_modules_fail() {
-        let mut f = facts("hades.exe", "c:\\program files (x86)\\steam\\steamapps\\common\\hades\\hades.exe");
+        let mut f = facts(
+            "hades.exe",
+            "c:\\program files (x86)\\steam\\steamapps\\common\\hades\\hades.exe",
+        );
         f.modules = None;
         assert!(game(&f));
     }
@@ -386,7 +392,13 @@ mod tests {
         ] {
             assert!(!game(&f), "{name}");
         }
-        for m in ["chrome_elf.dll", "libcef.dll", "webview2loader.dll", "embeddedbrowserwebview.dll", "wpfgfx_cor3.dll"] {
+        for m in [
+            "chrome_elf.dll",
+            "libcef.dll",
+            "webview2loader.dll",
+            "embeddedbrowserwebview.dll",
+            "wpfgfx_cor3.dll",
+        ] {
             let mut f = base.clone();
             f.modules = Some(vec!["d3d11.dll".into(), m.into()]);
             assert!(!game(&f), "{m}");
@@ -413,14 +425,24 @@ mod tests {
         f.zoomed = true;
         assert!(!game(&f));
         f.zoomed = false;
-        f.window = Rect { left: 0, top: 0, right: 800, bottom: 600 };
+        f.window = Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        };
         assert!(!game(&f));
     }
 
     #[test]
     fn windowed_is_not_a_game_unless_configured() {
         let mut f = facts("indie.exe", "c:\\steamapps\\common\\indie.exe");
-        f.window = Rect { left: 100, top: 100, right: 900, bottom: 700 };
+        f.window = Rect {
+            left: 100,
+            top: 100,
+            right: 900,
+            bottom: 700,
+        };
         assert!(!game(&f));
         let games = vec!["indie.exe".to_string()];
         assert!(is_game(&lists(&games, &[]), &f));
@@ -437,9 +459,19 @@ mod tests {
     #[test]
     fn never_list_covers_browsers_players_shell_and_private_apps() {
         for exe in [
-            "chrome.exe", "vlc.exe", "explorer.exe", "code.exe", "zoom.exe", "1password.exe",
-            "bitwarden.exe", "keepassxc.exe", "signal.exe", "telegram.exe", "claude.exe",
-            "vesktop.exe", "protonpass.exe",
+            "chrome.exe",
+            "vlc.exe",
+            "explorer.exe",
+            "code.exe",
+            "zoom.exe",
+            "1password.exe",
+            "bitwarden.exe",
+            "keepassxc.exe",
+            "signal.exe",
+            "telegram.exe",
+            "claude.exe",
+            "vesktop.exe",
+            "protonpass.exe",
         ] {
             let f = gfx(facts(exe, "c:\\steamapps\\common\\y\\y.exe"));
             assert!(!game(&f), "{exe}");
@@ -454,7 +486,12 @@ mod tests {
         let games = vec!["claude.exe".to_string(), "chrome.exe".to_string()];
         let mut f = facts("claude.exe", "c:\\apps\\claude.exe");
         f.caption = true;
-        f.window = Rect { left: 0, top: 0, right: 10, bottom: 10 };
+        f.window = Rect {
+            left: 0,
+            top: 0,
+            right: 10,
+            bottom: 10,
+        };
         assert!(is_game(&lists(&games, &[]), &f));
         f.exe = "chrome.exe".into();
         assert!(is_game(&lists(&games, &[]), &f));
@@ -481,7 +518,10 @@ mod tests {
     #[test]
     fn scan_is_skipped_when_the_path_already_decides() {
         let l = lists(&[], &[]);
-        assert!(!wants_modules(&l, &facts("a.exe", "c:\\steamapps\\common\\a.exe")));
+        assert!(!wants_modules(
+            &l,
+            &facts("a.exe", "c:\\steamapps\\common\\a.exe")
+        ));
         assert!(wants_modules(&l, &facts("a.exe", "c:\\stuff\\a.exe")));
     }
 
@@ -490,6 +530,9 @@ mod tests {
         assert_eq!(game_id("Hades II"), "hades_ii");
         assert_eq!(game_id("..."), "game");
         assert_eq!(game_id("a/b\\c"), "a_b_c");
-        assert_eq!(game_id("VALORANT-Win64-Shipping"), "valorant-win64-shipping");
+        assert_eq!(
+            game_id("VALORANT-Win64-Shipping"),
+            "valorant-win64-shipping"
+        );
     }
 }

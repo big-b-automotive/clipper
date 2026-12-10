@@ -66,8 +66,13 @@ impl FeatureExtractor {
             // A rise of half the full range already counts as a full flash.
             feat.flash = ((mean - p.mean) * 2.0).clamp(0.0, 1.0);
             // Total variation distance between histograms.
-            feat.cut = (0.5 * hist.iter().zip(&p.hist).map(|(a, b)| (a - b).abs()).sum::<f32>())
-                .clamp(0.0, 1.0);
+            feat.cut = (0.5
+                * hist
+                    .iter()
+                    .zip(&p.hist)
+                    .map(|(a, b)| (a - b).abs())
+                    .sum::<f32>())
+            .clamp(0.0, 1.0);
         }
         let mut buf = self.prev.take().map(|p| p.luma).unwrap_or_default();
         buf.clear();
@@ -136,7 +141,9 @@ mod tests {
     #[test]
     fn luma_conversion_matches_bt709() {
         // B, G, R, A for pure red, green, blue, white.
-        let px = [0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255];
+        let px = [
+            0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255,
+        ];
         let mut out = Vec::new();
         luma_from_bgra(&px, 16, 4, 1, &mut out);
         assert_eq!(out, vec![53, 182, 18, 255]);

@@ -250,7 +250,10 @@ fn ffmpeg_cmd(ffmpeg: &Path) -> Command {
 }
 
 fn run_ffmpeg(ffmpeg: &Path, args: &[OsString]) -> anyhow::Result<()> {
-    let out = ffmpeg_cmd(ffmpeg).args(args).output().context("run ffmpeg")?;
+    let out = ffmpeg_cmd(ffmpeg)
+        .args(args)
+        .output()
+        .context("run ffmpeg")?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let tail: Vec<&str> = err.lines().rev().take(4).collect();
@@ -415,7 +418,13 @@ mod tests {
         let titles: Vec<&String> = a.iter().filter(|s| s.starts_with("title=")).collect();
         assert_eq!(
             titles,
-            ["title=Mix", "title=Game", "title=Chat", "title=Mic", "title=Other"]
+            [
+                "title=Mix",
+                "title=Game",
+                "title=Chat",
+                "title=Mic",
+                "title=Other"
+            ]
         );
         assert_eq!(a.iter().filter(|s| *s == "-map").count(), 6);
     }

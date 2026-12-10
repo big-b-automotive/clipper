@@ -4,7 +4,10 @@
 //! the MFT's event queue and does `ProcessOutput`. `ProcessInput`/`ProcessOutput` never run
 //! concurrently (one mutex), because async MFTs are only guaranteed for event-driven use.
 
-use crate::{Agile, Fail, annexb, gpu::{Gpu, create_texture}};
+use crate::{
+    Agile, Fail, annexb,
+    gpu::{Gpu, create_texture},
+};
 use anyhow::{Context, Result, bail};
 use clipper_core::ring::{Chunk, SpillRing};
 use parking_lot::{Condvar, Mutex};
@@ -20,10 +23,7 @@ use std::{
 };
 use windows::{
     Win32::{
-        Graphics::{
-            Direct3D11::*,
-            Dxgi::Common::DXGI_FORMAT_NV12,
-        },
+        Graphics::{Direct3D11::*, Dxgi::Common::DXGI_FORMAT_NV12},
         Media::MediaFoundation::*,
         System::{
             Com::CoTaskMemFree,
@@ -177,8 +177,18 @@ impl Encoder {
             let codec: ICodecAPI = transform.cast()?;
             // Peak-constrained VBR: CBR would pad static scenes up to the full bitrate and
             // blow the replay buffer's RAM budget.
-            set_codec(&codec, &CODECAPI_AVEncCommonRateControlMode, 2, "rate control");
-            set_codec(&codec, &CODECAPI_AVEncCommonMeanBitRate, bitrate, "mean bitrate");
+            set_codec(
+                &codec,
+                &CODECAPI_AVEncCommonRateControlMode,
+                2,
+                "rate control",
+            );
+            set_codec(
+                &codec,
+                &CODECAPI_AVEncCommonMeanBitRate,
+                bitrate,
+                "mean bitrate",
+            );
             set_codec(
                 &codec,
                 &CODECAPI_AVEncCommonMaxBitRate,
@@ -186,7 +196,12 @@ impl Encoder {
                 "max bitrate",
             );
             set_codec(&codec, &CODECAPI_AVEncMPVGOPSize, FPS, "gop size");
-            set_codec(&codec, &CODECAPI_AVEncMPVDefaultBPictureCount, 0, "b-frames");
+            set_codec(
+                &codec,
+                &CODECAPI_AVEncMPVDefaultBPictureCount,
+                0,
+                "b-frames",
+            );
             set_codec(&codec, &CODECAPI_AVEncCommonLowLatency, 1, "low latency");
 
             let out = MFCreateMediaType()?;
@@ -202,7 +217,9 @@ impl Encoder {
             out.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
             out.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
             out.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
-            transform.SetOutputType(0, &out, 0).context("SetOutputType")?;
+            transform
+                .SetOutputType(0, &out, 0)
+                .context("SetOutputType")?;
 
             let inp = MFCreateMediaType()?;
             inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
@@ -219,7 +236,8 @@ impl Encoder {
 
             let sinfo = transform.GetOutputStreamInfo(0)?;
             let provides = sinfo.dwFlags
-                & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0) as u32
+                & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0)
+                    as u32
                 != 0;
 
             let header = transform
@@ -343,7 +361,9 @@ unsafe fn blob(t: &IMFMediaType, key: &GUID) -> Option<Vec<u8>> {
 impl Inner {
     fn feed(&self, st: &mut State) {
         while st.credits > 0 {
-            let Some(job) = st.queue.pop_front() else { break };
+            let Some(job) = st.queue.pop_front() else {
+                break;
+            };
             let s = &self.slots[job.slot].sample.0;
             // SAFETY: the sample is exclusively ours until its output arrives.
             let r = unsafe {
@@ -465,7 +485,9 @@ fn event_loop(inner: Arc<Inner>, evgen: Agile<IMFMediaEventGenerator>) {
                 Ok(Some(chunk)) => inner.ring.lock().push(chunk),
                 Ok(None) => {}
                 Err(e) => {
-                    inner.fail.set(format!("encoder ProcessOutput failed: {e:#}"));
+                    inner
+                        .fail
+                        .set(format!("encoder ProcessOutput failed: {e:#}"));
                     return;
                 }
             }

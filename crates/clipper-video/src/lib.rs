@@ -12,9 +12,9 @@ mod gpu;
 mod pacing;
 
 use anyhow::Context;
+use clipper_core::ring::SpillRing;
 use clipper_core::{clock::now_us, ring::Chunk, types::VideoFeat};
 use parking_lot::Mutex;
-use clipper_core::ring::SpillRing;
 use std::{
     path::PathBuf,
     sync::{
@@ -101,9 +101,8 @@ struct Stop {
 impl Stop {
     fn new() -> anyhow::Result<Self> {
         // SAFETY: plain kernel object creation.
-        let h = unsafe {
-            CreateEventExW(None, None, CREATE_EVENT_MANUAL_RESET, EVENT_ALL_ACCESS.0)
-        }?;
+        let h =
+            unsafe { CreateEventExW(None, None, CREATE_EVENT_MANUAL_RESET, EVENT_ALL_ACCESS.0) }?;
         Ok(Self {
             flag: AtomicBool::new(false),
             event: Handle(h),
@@ -278,18 +277,26 @@ const FEATURE_EVERY: u64 = 15;
 impl Pipeline {
     fn setup(w: &Worker) -> anyhow::Result<Self> {
         let gpu = gpu::create_device().context("create device")?;
-        let cap = capture::Capture::start(&gpu, w.cfg.hwnd, w.fail.clone()).context("start capture")?;
+        let cap =
+            capture::Capture::start(&gpu, w.cfg.hwnd, w.fail.clone()).context("start capture")?;
         // From here on `cap` must be stopped on error.
         let built = (|| {
             let out = output_size(cap.size.0, cap.size.1);
-            let enc = encoder::Encoder::new(&gpu, out, w.cfg.bitrate, w.ring.clone(), w.fail.clone()).context("create encoder")?;
+            let enc =
+                encoder::Encoder::new(&gpu, out, w.cfg.bitrate, w.ring.clone(), w.fail.clone())
+                    .context("create encoder")?;
             let r = (|| {
-                let scaler = gpu::Scaler::new(&gpu, &cap.latest, cap.size, out, true).context("nv12 scaler")?;
+                let scaler = gpu::Scaler::new(&gpu, &cap.latest, cap.size, out, true)
+                    .context("nv12 scaler")?;
                 let views = (0..enc.slot_count())
-                    .map(|i| scaler.output_view(enc.texture(i)).context("nv12 output view"))
+                    .map(|i| {
+                        scaler
+                            .output_view(enc.texture(i))
+                            .context("nv12 output view")
+                    })
                     .collect::<anyhow::Result<Vec<_>>>()?;
-                let sampler =
-                    gpu::FeatureSampler::new(&gpu, &cap.latest, cap.size, w.feat.clone()).context("feature sampler")?;
+                let sampler = gpu::FeatureSampler::new(&gpu, &cap.latest, cap.size, w.feat.clone())
+                    .context("feature sampler")?;
                 Ok((scaler, views, sampler))
             })();
             match r {
@@ -309,7 +316,12 @@ impl Pipeline {
         };
         // SAFETY: plain kernel object creation.
         let timer = unsafe {
-            CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
+            CreateWaitableTimerExW(
+                None,
+                None,
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS.0,
+            )
         };
         let timer = match timer {
             Ok(t) => Handle(t),
@@ -402,7 +414,8 @@ impl Pipeline {
                 self.enc.submit(slot, n, t);
                 // Duplicates in a catch-up burst skip feature work.
                 if i == 0 {
-                    self.sampler.tick(&self.gpu, n.is_multiple_of(FEATURE_EVERY));
+                    self.sampler
+                        .tick(&self.gpu, n.is_multiple_of(FEATURE_EVERY));
                 }
                 n += 1;
             }

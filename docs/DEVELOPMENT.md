@@ -20,3 +20,8 @@
 ## Risks
 - WebView2 raises memory use while the app window is open; the recorder must never depend on it.
 - Some anti-cheat may block process audio capture. Fall back to system audio as Game.
+- The release link warns about `LIBCMT` (LNK4098) because sherpa-onnx's static library uses a different C runtime. Harmless so far.
+- Debug builds take several GB; delete `target/debug` when disk is short.
+
+## Not yet verified
+Real games (especially with anti-cheat or exclusive fullscreen), microphone capture, phrase spotting with a real model, automatic triggers in live play, the on-screen toast and tray menu, and pause/resume on focus changes.

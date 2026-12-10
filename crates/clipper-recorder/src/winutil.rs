@@ -6,7 +6,9 @@ use std::{ffi::c_void, path::PathBuf};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, HWND, RECT, WAIT_OBJECT_0},
-        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow},
+        Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        },
         Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
         System::{
             Diagnostics::ToolHelp::{
@@ -102,7 +104,9 @@ pub fn image_path(pid: u32) -> Option<PathBuf> {
         );
         let _ = CloseHandle(h);
         r.ok()?;
-        Some(PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+        Some(PathBuf::from(String::from_utf16_lossy(
+            &buf[..len as usize],
+        )))
     }
 }
 
@@ -145,8 +149,7 @@ pub fn module_names(pid: u32) -> Option<Vec<String>> {
     // Toolhelp avoids needing PROCESS_VM_READ, which games with anti-cheat refuse.
     // SAFETY: the snapshot handle is closed before returning; the entry is a valid local.
     unsafe {
-        let snap =
-            CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid).ok()?;
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid).ok()?;
         let mut e = MODULEENTRY32W {
             dwSize: size_of::<MODULEENTRY32W>() as u32,
             ..Default::default()
@@ -154,7 +157,11 @@ pub fn module_names(pid: u32) -> Option<Vec<String>> {
         let mut out = Vec::new();
         let mut ok = Module32FirstW(snap, &mut e).is_ok();
         while ok {
-            let n = e.szModule.iter().position(|&c| c == 0).unwrap_or(e.szModule.len());
+            let n = e
+                .szModule
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(e.szModule.len());
             out.push(String::from_utf16_lossy(&e.szModule[..n]).to_lowercase());
             ok = Module32NextW(snap, &mut e).is_ok();
         }
@@ -250,7 +257,11 @@ pub fn facts(h: isize, want_modules: bool) -> Option<Facts> {
         class: class_name(h),
         window,
         monitor,
-        modules: if want_modules { module_names(pid) } else { None },
+        modules: if want_modules {
+            module_names(pid)
+        } else {
+            None
+        },
         caption: style & WS_CAPTION.0 == WS_CAPTION.0,
         zoomed,
         asar: path

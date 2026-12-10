@@ -54,11 +54,15 @@ fn cpu_seconds() -> f64 {
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    anyhow::ensure!(args.len() >= 4, "usage: capture <title|0xHWND> <seconds> <out.h264> [watch-seconds]");
+    anyhow::ensure!(
+        args.len() >= 4,
+        "usage: capture <title|0xHWND> <seconds> <out.h264> [watch-seconds]"
+    );
     let hwnd = if let Some(h) = args[1].strip_prefix("0x") {
         isize::from_str_radix(h, 16)?
     } else {
-        find_window(&args[1]).ok_or_else(|| anyhow::anyhow!("no visible window titled like {:?}", args[1]))?
+        find_window(&args[1])
+            .ok_or_else(|| anyhow::anyhow!("no visible window titled like {:?}", args[1]))?
     };
     let secs: f64 = args[2].parse()?;
     let watch: f64 = args.get(4).map(|s| s.parse()).transpose()?.unwrap_or(0.0);
@@ -87,7 +91,10 @@ fn main() -> anyhow::Result<()> {
         println!(
             "t={:.1}s luma={:.3} motion={:.4} flash={:.3} cut={:.3}",
             wall0.elapsed().as_secs_f64(),
-            f.luma, f.motion, f.flash, f.cut
+            f.luma,
+            f.motion,
+            f.flash,
+            f.cut
         );
     }
     let wall = wall0.elapsed().as_secs_f64();
@@ -122,7 +129,10 @@ fn main() -> anyhow::Result<()> {
         let w = Instant::now();
         while w.elapsed().as_secs_f64() < watch {
             if let Some(f) = rec.failed() {
-                println!("failed() after {:.2}s of watching: {f}", w.elapsed().as_secs_f64());
+                println!(
+                    "failed() after {:.2}s of watching: {f}",
+                    w.elapsed().as_secs_f64()
+                );
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));

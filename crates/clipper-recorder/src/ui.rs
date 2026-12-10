@@ -11,11 +11,7 @@ use crate::{
 use anyhow::Context;
 use clipper_core::config::Hotkey;
 use std::{
-    cell::RefCell,
-    ffi::c_void,
-    os::windows::process::CommandExt,
-    process::Command,
-    sync::Arc,
+    cell::RefCell, ffi::c_void, os::windows::process::CommandExt, process::Command, sync::Arc,
 };
 use windows::{
     Win32::{
@@ -41,13 +37,14 @@ use windows::{
                 Shell_NotifyIconW,
             },
             WindowsAndMessaging::{
-                AppendMenuW, CreatePopupMenu, CreateWindowExW, CreateIconIndirect, DefWindowProcW,
+                AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
                 DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos,
-                GetMessageW, GetSystemMetrics, HICON, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING,
-                MSG, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON,
-                SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-                TrackPopupMenu, TranslateMessage, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK,
-                WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP, PostMessageW,
+                GetMessageW, GetSystemMetrics, HICON, ICONINFO, MF_CHECKED, MF_SEPARATOR,
+                MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+                RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN,
+                TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_DESTROY,
+                WM_HOTKEY, WM_LBUTTONDBLCLK, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+                WS_POPUP,
             },
         },
     },
@@ -220,7 +217,10 @@ fn mods(h: &Hotkey) -> HOT_KEY_MODIFIERS {
 fn register_hotkeys(ui: &Ui) {
     let hk: Hotkeys = ui.shared.hotkeys.lock().clone();
     let mut problems = Vec::new();
-    let active = ui.shared.hotkeys_active.load(std::sync::atomic::Ordering::SeqCst);
+    let active = ui
+        .shared
+        .hotkeys_active
+        .load(std::sync::atomic::Ordering::SeqCst);
     // SAFETY: registers hotkeys against our own window on its own thread.
     unsafe {
         let _ = UnregisterHotKey(Some(ui.hwnd), HK_SAVE);
@@ -230,7 +230,14 @@ fn register_hotkeys(ui: &Ui) {
             *ui.shared.hotkey_problem.lock() = None;
             return;
         }
-        if RegisterHotKey(Some(ui.hwnd), HK_SAVE, mods(&hk.save), u32::from(hk.save.vk)).is_err() {
+        if RegisterHotKey(
+            Some(ui.hwnd),
+            HK_SAVE,
+            mods(&hk.save),
+            u32::from(hk.save.vk),
+        )
+        .is_err()
+        {
             problems.push("The save hotkey is in use by another app");
         }
         if let Some(m) = &hk.mark
@@ -301,9 +308,17 @@ fn show_menu(shared: &Shared, hwnd: HWND) {
             menu,
             MF_STRING,
             CMD_PAUSE,
-            if paused { w!("Resume recording") } else { w!("Pause recording") },
+            if paused {
+                w!("Resume recording")
+            } else {
+                w!("Pause recording")
+            },
         );
-        let flags = if autostart_enabled() { MF_STRING | MF_CHECKED } else { MF_STRING };
+        let flags = if autostart_enabled() {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING
+        };
         let _ = AppendMenuW(menu, flags, CMD_AUTOSTART, w!("Start with Windows"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Quit"));
@@ -351,7 +366,11 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
     };
     match msg {
         WM_HOTKEY => {
-            let ev = if wp.0 as i32 == HK_MARK { Event::MarkHotkey } else { Event::SaveHotkey };
+            let ev = if wp.0 as i32 == HK_MARK {
+                Event::MarkHotkey
+            } else {
+                Event::SaveHotkey
+            };
             let _ = shared.tx.send(ev);
             LRESULT(0)
         }
@@ -465,7 +484,11 @@ pub fn run(shared: Arc<Shared>, start_worker: impl FnOnce()) -> anyhow::Result<(
 
         let size = GetSystemMetrics(SM_CXSMICON).max(16) as u32;
         let icon = |s| make_icon(size, s).unwrap_or_default();
-        let icons = [icon(IconState::Idle), icon(IconState::Recording), icon(IconState::Paused)];
+        let icons = [
+            icon(IconState::Idle),
+            icon(IconState::Recording),
+            icon(IconState::Paused),
+        ];
         let mut ui = Ui {
             shared: shared.clone(),
             hwnd,
@@ -515,6 +538,9 @@ mod tests {
 
     #[test]
     fn states_differ() {
-        assert_ne!(icon_pixels(16, IconState::Idle), icon_pixels(16, IconState::Paused));
+        assert_ne!(
+            icon_pixels(16, IconState::Idle),
+            icon_pixels(16, IconState::Paused)
+        );
     }
 }

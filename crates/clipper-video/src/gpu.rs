@@ -86,7 +86,11 @@ pub fn create_texture(
 
 /// D3D11_VIDEO_PROCESSOR_COLOR_SPACE bitfield: Usage:1, RGB_Range:1, YCbCr_Matrix:1,
 /// YCbCr_xvYCC:1, Nominal_Range:2.
-const fn color_space(rgb_full: bool, bt709: bool, nominal: u32) -> D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
+const fn color_space(
+    rgb_full: bool,
+    bt709: bool,
+    nominal: u32,
+) -> D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
     let mut bits = 0u32;
     if !rgb_full {
         bits |= 1 << 1; // RGB_Range 1 = limited
@@ -131,7 +135,9 @@ impl Scaler {
         };
         // SAFETY: all descriptors/pointers are valid for each call; views keep the resources alive.
         unsafe {
-            let enumerator = vdev.CreateVideoProcessorEnumerator(&desc).context("vp enumerator")?;
+            let enumerator = vdev
+                .CreateVideoProcessorEnumerator(&desc)
+                .context("vp enumerator")?;
             let vp = vdev.CreateVideoProcessor(&enumerator, 0).context("vp")?;
             let in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
                 FourCC: 0,
@@ -144,7 +150,8 @@ impl Scaler {
                 },
             };
             let mut input = None;
-            vdev.CreateVideoProcessorInputView(src, &enumerator, &in_desc, Some(&mut input)).context("vp input view")?;
+            vdev.CreateVideoProcessorInputView(src, &enumerator, &in_desc, Some(&mut input))
+                .context("vp input view")?;
             let input = input.context("no input view")?;
 
             // Capture frames are sRGB-ish full-range RGB. The output is tagged BT.709 limited

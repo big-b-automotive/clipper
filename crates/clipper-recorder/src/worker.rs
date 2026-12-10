@@ -4,8 +4,10 @@
 use crate::{
     detect::{self, Lists},
     saver::{SaveJob, Saver, TRACK_ORDER, audio_window},
-    shared::{Event, Hotkeys, IconState, Shared, ToastReq, TrayInfo, WM_HOTKEYS_CHANGED,
-        WM_SHOW_TOAST, WM_TRAY_UPDATE, WM_WORKER_DONE},
+    shared::{
+        Event, Hotkeys, IconState, Shared, ToastReq, TrayInfo, WM_HOTKEYS_CHANGED, WM_SHOW_TOAST,
+        WM_TRAY_UPDATE, WM_WORKER_DONE,
+    },
     sound, winutil,
 };
 use clipper_audio::{AudioConfig, AudioRecorder};
@@ -15,8 +17,7 @@ use clipper_core::{
     detector::{Action, Detector},
     devlog::{DevLog, Entry},
     learning::Learned,
-    library,
-    paths,
+    library, paths,
     status::Status,
     types::{AudioFeat, ClipRequest, FeatureFrame, PhraseRole, Track, VideoFeat},
 };
@@ -39,7 +40,11 @@ const POLL: Duration = Duration::from_secs(1);
 const STATUS_EVERY: Duration = Duration::from_secs(2);
 const CLEANUP_EVERY: Duration = Duration::from_secs(3600);
 const VIDEO_BITRATE: u32 = 15_000_000;
-const SILENT: AudioFeat = AudioFeat { rms_db: -100.0, flux: 0.0, voice: 0.0 };
+const SILENT: AudioFeat = AudioFeat {
+    rms_db: -100.0,
+    flux: 0.0,
+    voice: 0.0,
+};
 
 #[derive(Clone, Debug, Default)]
 pub struct Opts {
@@ -84,7 +89,10 @@ struct Retry {
 
 impl Retry {
     fn new() -> Self {
-        Self { at: None, backoff: Duration::from_secs(2) }
+        Self {
+            at: None,
+            backoff: Duration::from_secs(2),
+        }
     }
     fn fail(&mut self, ran_for: Duration) {
         // A recorder that ran a while before failing gets a fresh, short backoff.
@@ -175,7 +183,10 @@ fn start_audio(pid: u32, cfg: &Config) -> anyhow::Result<AudioRecorder> {
 impl Session {
     fn notify(&self, ctx: &Ctx) {
         if ctx.cfg.toast {
-            *ctx.shared.toast.lock() = Some(ToastReq { game: self.name.clone(), hwnd: self.hwnd });
+            *ctx.shared.toast.lock() = Some(ToastReq {
+                game: self.name.clone(),
+                hwnd: self.hwnd,
+            });
             ctx.shared.post(WM_SHOW_TOAST);
         }
         if ctx.cfg.sound {
@@ -408,7 +419,10 @@ impl Session {
             game: feat(Track::Game),
             chat: feat(Track::Chat),
             mic: feat(Track::Mic),
-            video: rec.video.as_ref().map_or(VideoFeat::default(), |v| v.features()),
+            video: rec
+                .video
+                .as_ref()
+                .map_or(VideoFeat::default(), |v| v.features()),
         };
         if let Some(l) = rec.devlog.as_mut() {
             l.write(&Entry::Frame(frame));
@@ -452,7 +466,9 @@ fn mtime(p: &Path) -> Option<SystemTime> {
 }
 
 fn unix_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Scan, plan and remove on a short-lived low-priority thread, one at a time.
@@ -461,29 +477,37 @@ fn spawn_cleanup(cfg: Config) {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
-    let spawned = std::thread::Builder::new().name("clipper-cleanup".into()).spawn(move || {
-        let clips = library::scan(&paths::clips_dir());
-        for c in library::plan_cleanup(&clips, &cfg, unix_now()) {
-            match library::remove(&c) {
-                Ok(()) => tracing::info!("cleanup removed {}", c.meta.id),
-                Err(e) => tracing::warn!("cleanup could not remove {}: {e}", c.meta.id),
+    let spawned = std::thread::Builder::new()
+        .name("clipper-cleanup".into())
+        .spawn(move || {
+            let clips = library::scan(&paths::clips_dir());
+            for c in library::plan_cleanup(&clips, &cfg, unix_now()) {
+                match library::remove(&c) {
+                    Ok(()) => tracing::info!("cleanup removed {}", c.meta.id),
+                    Err(e) => tracing::warn!("cleanup could not remove {}: {e}", c.meta.id),
+                }
             }
-        }
-        RUNNING.store(false, Ordering::SeqCst);
-    });
+            RUNNING.store(false, Ordering::SeqCst);
+        });
     if spawned.is_err() {
         RUNNING.store(false, Ordering::SeqCst);
     }
 }
 
 fn launch_review(game_id: &str) {
-    let Some(exe) = winutil::own_dir().map(|d| d.join("clipper-app.exe")) else { return };
+    let Some(exe) = winutil::own_dir().map(|d| d.join("clipper-app.exe")) else {
+        return;
+    };
     if !exe.exists() {
         tracing::info!("clipper-app.exe not found; skipping review");
         return;
     }
     // DETACHED_PROCESS: the app outlives us and must not inherit a console.
-    match Command::new(exe).args(["--review", game_id]).creation_flags(0x0000_0008).spawn() {
+    match Command::new(exe)
+        .args(["--review", game_id])
+        .creation_flags(0x0000_0008)
+        .spawn()
+    {
         Ok(_) => tracing::info!("opened review for {game_id}"),
         Err(e) => tracing::warn!("could not open review: {e}"),
     }
@@ -622,7 +646,10 @@ impl Worker {
             }
             Event::TogglePause => {
                 self.user_paused = !self.user_paused;
-                self.ctx.shared.paused.store(self.user_paused, Ordering::SeqCst);
+                self.ctx
+                    .shared
+                    .paused
+                    .store(self.user_paused, Ordering::SeqCst);
                 tracing::info!("user paused: {}", self.user_paused);
                 if self.user_paused {
                     for s in &mut self.sessions {
@@ -632,7 +659,10 @@ impl Worker {
                 self.last_status = None;
             }
             Event::SaveDone(game, r) => {
-                let found = self.sessions.iter_mut().find(|s| s.id == game && s.finished < s.submitted);
+                let found = self
+                    .sessions
+                    .iter_mut()
+                    .find(|s| s.id == game && s.finished < s.submitted);
                 if let Some(s) = found {
                     s.finished += 1;
                     if r.is_ok() {
@@ -657,11 +687,18 @@ impl Worker {
 
     fn step(&mut self) -> bool {
         let now = Instant::now();
-        if self.opts.exit_after.is_some_and(|d| self.started.elapsed() >= d) {
+        if self
+            .opts
+            .exit_after
+            .is_some_and(|d| self.started.elapsed() >= d)
+        {
             return true;
         }
         if !self.test_save_done
-            && self.opts.test_save_after.is_some_and(|d| self.started.elapsed() >= d)
+            && self
+                .opts
+                .test_save_after
+                .is_some_and(|d| self.started.elapsed() >= d)
         {
             self.test_save_done = true;
             return self.on_event(Event::SaveHotkey);
@@ -674,7 +711,8 @@ impl Worker {
             self.last_cleanup = now;
             spawn_cleanup(self.ctx.cfg.clone());
         }
-        if !self.ffmpeg_ok && now.duration_since(self.last_ffmpeg_check) >= Duration::from_secs(10) {
+        if !self.ffmpeg_ok && now.duration_since(self.last_ffmpeg_check) >= Duration::from_secs(10)
+        {
             self.last_ffmpeg_check = now;
             self.ffmpeg_ok = find_ffmpeg().is_some();
         }
@@ -696,7 +734,10 @@ impl Worker {
             self.ctx.shared.hotkeys_active.store(rec, Ordering::SeqCst);
             self.ctx.shared.post(WM_HOTKEYS_CHANGED);
         }
-        if self.last_status.is_none_or(|t| now.duration_since(t) >= STATUS_EVERY) {
+        if self
+            .last_status
+            .is_none_or(|t| now.duration_since(t) >= STATUS_EVERY)
+        {
             self.last_status = Some(now);
             self.write_outputs();
         }
@@ -712,7 +753,8 @@ impl Worker {
 
     fn module_list(&mut self, pid: u32) -> Option<Vec<String>> {
         let now = Instant::now();
-        self.modules.retain(|_, (t, _)| now.duration_since(*t) < Duration::from_secs(30));
+        self.modules
+            .retain(|_, (t, _)| now.duration_since(*t) < Duration::from_secs(30));
         self.modules
             .entry(pid)
             .or_insert_with(|| (now, winutil::module_names(pid)))
@@ -735,12 +777,20 @@ impl Worker {
         if !forced {
             let mut f = winutil::facts(hwnd, false)?;
             let cfg = &self.ctx.cfg;
-            let lists = Lists { games: &cfg.games, ignored: &cfg.ignored, own_pid: self.ctx.own_pid };
+            let lists = Lists {
+                games: &cfg.games,
+                ignored: &cfg.ignored,
+                own_pid: self.ctx.own_pid,
+            };
             if detect::wants_modules(&lists, &f) {
                 f.modules = self.module_list(pid);
             }
             let cfg = &self.ctx.cfg;
-            let lists = Lists { games: &cfg.games, ignored: &cfg.ignored, own_pid: self.ctx.own_pid };
+            let lists = Lists {
+                games: &cfg.games,
+                ignored: &cfg.ignored,
+                own_pid: self.ctx.own_pid,
+            };
             if !detect::is_game(&lists, &f) {
                 return None;
             }
@@ -782,7 +832,10 @@ impl Worker {
         }
         let fg = self.focus_hwnd();
         let fg_pid = fg.map_or(0, winutil::window_pid);
-        let mut focused = self.sessions.iter().position(|s| !s.ended && s.pid == fg_pid);
+        let mut focused = self
+            .sessions
+            .iter()
+            .position(|s| !s.ended && s.pid == fg_pid);
         if focused.is_none()
             && !self.user_paused
             && let Some(h) = fg
@@ -830,7 +883,11 @@ impl Worker {
         if learned_changed {
             self.ctx.learned = Learned::load();
         }
-        let fresh = if cfg_changed { Config::load() } else { self.ctx.cfg.clone() };
+        let fresh = if cfg_changed {
+            Config::load()
+        } else {
+            self.ctx.cfg.clone()
+        };
         let old = std::mem::replace(&mut self.ctx.cfg, fresh);
         let new = self.ctx.cfg.clone();
         tracing::info!("config reloaded");
@@ -909,7 +966,10 @@ impl Worker {
             _ => ("Clipper - waiting for a game".to_string(), IconState::Idle),
         };
         if self.last_tray.as_ref() != Some(&(tip.clone(), icon)) {
-            *self.ctx.shared.tray.lock() = TrayInfo { tip: tip.clone(), icon };
+            *self.ctx.shared.tray.lock() = TrayInfo {
+                tip: tip.clone(),
+                icon,
+            };
             self.last_tray = Some((tip, icon));
             self.ctx.shared.post(WM_TRAY_UPDATE);
         }
@@ -923,7 +983,10 @@ impl Worker {
         self.ctx.shared.tray.lock().tip = "Clipper".into();
         let _ = paths::write_json(
             &paths::status_file(),
-            &Status { updated_unix: 0, ..Status::default() },
+            &Status {
+                updated_unix: 0,
+                ..Status::default()
+            },
         );
     }
 }

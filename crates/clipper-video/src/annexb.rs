@@ -46,7 +46,9 @@ mod tests {
 
     #[test]
     fn finds_nal_types_with_both_start_code_lengths() {
-        let d = [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 9];
+        let d = [
+            0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 9,
+        ];
         assert_eq!(nal_types(&d), vec![7, 8, 5]);
         let i = inspect(&d);
         assert!(i.key && i.has_sps);

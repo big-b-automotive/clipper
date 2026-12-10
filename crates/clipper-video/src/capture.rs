@@ -1,6 +1,9 @@
 //! Windows.Graphics.Capture of one window into a single "latest frame" texture.
 
-use crate::{Fail, gpu::{Gpu, create_texture}};
+use crate::{
+    Fail,
+    gpu::{Gpu, create_texture},
+};
 use anyhow::{Context, Result, bail};
 use std::sync::{
     Arc,
@@ -107,7 +110,8 @@ impl Capture {
         ))?;
         let f3 = fail.clone();
         let t_closed = item.Closed(&TypedEventHandler::new(
-            move |_: windows::core::Ref<GraphicsCaptureItem>, _: windows::core::Ref<IInspectable>| {
+            move |_: windows::core::Ref<GraphicsCaptureItem>,
+                  _: windows::core::Ref<IInspectable>| {
                 f3.set("capture target closed".into());
                 Ok(())
             },

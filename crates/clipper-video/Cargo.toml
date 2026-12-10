@@ -1,0 +1,12 @@
+[package]
+name = "clipper-video"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+clipper-core.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+windows.workspace = true

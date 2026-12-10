@@ -1,0 +1,22 @@
+# Clipper
+
+A Windows clipping app that stays out of sight, notices good moments, and saves them for you.
+
+It follows **LIPS**: **L**ightweight, **I**ntuitive, **P**retty, **S**mart. Everything runs locally. There is no account, upload, or telemetry.
+
+- `clipper-recorder.exe` is always on: capture, replay buffer, detection, tray icon.
+- `clipper-app.exe` is the UI window: review, trim, copy, settings. It exits fully when closed.
+
+## Run from source
+Requires Windows 11, the toolchain in `rust-toolchain.toml`, MSVC build tools, and `ffmpeg`/`ffprobe` on `PATH`.
+
+    cargo build --release
+    target\release\clipper-recorder.exe
+
+Default hotkeys: **Alt+F10** saves the last 30 seconds. **Alt+F9** marks a good moment (developer mode only).
+
+## Documentation
+- [Product](docs/PRODUCT.md): goals, behavior, and limits
+- [Architecture](docs/ARCHITECTURE.md): processes, crates, files, and module contracts
+- [Detection](docs/DETECTION.md): how moments are found, and how to tune it
+- [Development](docs/DEVELOPMENT.md): conventions, testing, and known risks

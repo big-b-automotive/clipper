@@ -1,0 +1,38 @@
+# Detection
+
+Audio proposes, video vetoes, hindsight decides. All thresholds live in one `Tuning` struct, because all of them are guesses until developer logs say otherwise.
+
+## Input
+A `FeatureFrame` every 250 ms: loudness, spectral flux and voice likelihood for game, chat and mic; luma, motion, flash and cut for video. Plus phrase hits and hotkeys.
+
+## Scoring
+1. **Baseline.** Each signal is compared with its own rolling median and spread (MAD) over 2 minutes, so a loud game is not permanently "notable". No automatic triggers in the first 20 seconds.
+2. **Signals**, each 0-1: mic excitement, chat excitement, game audio spike, visual change. Mic weighs most. Mic and chat only count when they sound like voice. The Other track is ignored.
+3. **Trigger** on one very strong *audio* signal, or two moderate signals within 4 seconds. Visual change never triggers alone.
+4. **Veto** loading screens, menus and fades (frozen or near-black video), and unfocused time. Visual vetoes do not block strong mic reactions: laughing at a loading screen is still a moment.
+5. **Hindsight.** Wait 10 seconds after the last trigger, merging further ones, then trim from 8 seconds before the first to 5 after the last, clamped to 15-45 seconds. Cooldown prevents duplicate clips.
+
+Sensitivity (0-1) scales the thresholds.
+
+## Phrases
+A keyword spotter (sherpa-onnx, offline) listens to mic and chat.
+
+| Role | Example | Effect |
+|---|---|---|
+| **Heads-up** | "most clutch moment" | Never clips alone. For 90 seconds, one moderate audio signal suffices, and the clip starts at the phrase. The buffer spills to disk to reach back that far. Nothing happens: nothing saved. |
+| **Clip-it** | "clip that" | From mic: same as the save hotkey. From chat: one moderate signal. |
+
+Use fragments, not whole sentences; avoid single words. The model is not bundled. Without it, everything else works.
+
+## Learning
+Keep/delete nudges per-game weights for the signals behind that clip, bounded to 0.5x-1.5x so one bad evening cannot wreck it. Expiry is not feedback. Manual clips are not feedback. One button resets.
+
+## Developer mode
+Opt-in. Logs feature frames, phrase hits, triggers and "good moment" marks as JSONL (a few MB per hour, no audio or video). Replay with:
+
+    cargo run -p clipper-core --example replay -- <session.jsonl> [sensitivity]
+
+It reports moments caught, moments missed, and extra clips per hour. Mark moments even if they were already clipped, or misses cannot be counted.
+
+## Known limits
+Quiet plays without a reaction are missed; that is what the hotkey is for. Speakers bleed game audio into the mic; use headphones. Browser-based voice chat counts as Other.

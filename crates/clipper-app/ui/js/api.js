@@ -1,0 +1,24 @@
+// The only file that touches window.__TAURI__. Commands take clip identity as (game_id, id) only.
+
+const T = () => window.__TAURI__;
+const call = (cmd, args) => T().core.invoke(cmd, args);
+
+export const api = {
+  listClips: () => call('list_clips'),
+  status: () => call('app_status'),
+  getConfig: () => call('get_config'),
+  setConfig: (config) => call('set_config', { config }),
+  keep: (c) => call('keep_clip', { gameId: c.game_id, id: c.id }),
+  remove: (c) => call('delete_clip', { gameId: c.game_id, id: c.id }),
+  undoRemove: (c) => call('undo_delete', { gameId: c.game_id, id: c.id }),
+  rename: (c, title) => call('rename_clip', { gameId: c.game_id, id: c.id, title }),
+  openFolder: (c) => call('open_folder', { gameId: c.game_id, id: c.id }),
+  resetLearning: () => call('reset_learning'),
+  startRecorder: () => call('start_recorder'),
+  initialReview: () => call('initial_review'),
+  exportClip: (c, o) => call('export_clip', {
+    args: { game_id: c.game_id, id: c.id, start: o.start, end: o.end, muted: o.muted, mode: o.mode },
+  }),
+  cancelExport: (job) => call('cancel_export', { job }),
+  on: (event, fn) => T().event.listen(event, (e) => fn(e.payload)),
+};

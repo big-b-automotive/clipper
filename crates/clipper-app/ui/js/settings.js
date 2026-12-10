@@ -1,0 +1,259 @@
+import { api } from './api.js';
+import { store, refreshConfig } from './store.js';
+import { toast } from './toast.js';
+import { h, icon, clear, vkFromCode, hotkeyLabel } from './util.js';
+
+const ROLES = { heads_up: 'Heads-up', clip_it: 'Clip it' };
+
+export function createSettings() {
+  const el = h('section', { class: 'settings', 'aria-label': 'Settings' });
+  let capture = null; // { which, button }
+  let saveTimer = null;
+  let saveSeq = 0;
+
+  const cfg = () => store.config;
+
+  /** Saves instantly (debounced a hair so sliders and typing do not hammer the disk). */
+  function save() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(async () => {
+      const seq = ++saveSeq;
+      try {
+        const clean = await api.setConfig(cfg());
+        // Adopt the backend's cleaned values only if nothing newer was typed meanwhile.
+        if (seq === saveSeq) Object.assign(store.config, clean);
+      } catch (e) {
+        toast(`Couldn't save settings: ${e}`, { kind: 'error' });
+      }
+    }, 200);
+  }
+
+  const row = (label, desc, control, id) => h('div', { class: 'row' },
+    h('div', { class: 'row-text' },
+      h('label', { class: 'row-label', for: id, text: label }),
+      desc ? h('div', { class: 'row-desc', id: `${id}-d`, text: desc }) : null),
+    h('div', { class: 'row-ctl' }, control));
+
+  const section = (title, intro, ...rows) => h('section', { class: 'group' },
+    h('h2', { text: title }), intro ? h('p', { class: 'group-intro' }, intro) : null, h('div', { class: 'rows' }, rows));
+
+  function sw(id, key, onChange) {
+    const i = h('input', { type: 'checkbox', class: 'switch', id, checked: !!cfg()[key], 'aria-describedby': `${id}-d` });
+    i.addEventListener('change', () => { cfg()[key] = i.checked; save(); onChange?.(); });
+    return i;
+  }
+
+  function numberInput(id, key, { min, max, step, unit }) {
+    const i = h('input', { type: 'number', id, class: 'num', min, max, step, value: cfg()[key], 'aria-describedby': `${id}-d` });
+    i.addEventListener('input', () => {
+      const v = Number(i.value);
+      if (i.value !== '' && Number.isFinite(v)) { cfg()[key] = Math.min(max, Math.max(min, v)); save(); }
+    });
+    return h('div', { class: 'num-wrap' }, i, h('span', { class: 'unit', text: unit }));
+  }
+
+  function hotkeyButton(id, which) {
+    const b = h('button', { class: 'btn hotkey', type: 'button', id, 'aria-describedby': `${id}-d` }, hotkeyLabel(cfg()[which]));
+    b.addEventListener('click', () => {
+      if (capture) endCapture(false);
+      capture = { which, button: b };
+      b.classList.add('capturing');
+      b.textContent = 'Press the new keys, or Esc to cancel';
+    });
+    return b;
+  }
+
+  function endCapture(applied) {
+    if (!capture) return;
+    const { which, button } = capture;
+    capture = null;
+    button.classList.remove('capturing');
+    button.textContent = hotkeyLabel(cfg()[which]);
+    if (applied) save();
+  }
+
+  function onKeyCapture(e) {
+    if (!capture) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Escape') { endCapture(false); return true; }
+    if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return true;
+    const vk = vkFromCode(e.code);
+    const isF = vk >= 0x70 && vk <= 0x87;
+    if (!vk) return true;
+    if (!isF && !e.ctrlKey && !e.altKey) {
+      toast('Add Ctrl or Alt so the hotkey does not fire while you type in a game.');
+      return true;
+    }
+    cfg()[capture.which] = { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, vk };
+    endCapture(true);
+    return true;
+  }
+
+  function tagList(key, placeholder, id) {
+    const wrap = h('div', { class: 'taglist' });
+    const input = h('input', { type: 'text', id, class: 'tag-input', placeholder, maxlength: '80', 'aria-describedby': `${id}-d` });
+    const add = () => {
+      const v = input.value.trim().toLowerCase();
+      if (!v || cfg()[key].includes(v)) { input.value = ''; return; }
+      cfg()[key].push(v);
+      input.value = '';
+      save();
+      draw();
+      document.getElementById(id)?.focus();
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+    const draw = () => {
+      clear(wrap).append(
+        h('ul', { class: 'tags' }, cfg()[key].map((v) => h('li', { class: 'tag' },
+          h('span', { text: v }),
+          h('button', {
+            class: 'tag-x', type: 'button', 'aria-label': `Remove ${v}`,
+            onclick: () => { cfg()[key] = cfg()[key].filter((x) => x !== v); save(); draw(); },
+          }, icon('x', 12))))),
+        h('div', { class: 'add-row' }, input, h('button', { class: 'btn small', type: 'button', onclick: add }, icon('plus', 14), 'Add')));
+    };
+    draw();
+    return wrap;
+  }
+
+  function phrases() {
+    const list = h('div', { class: 'phrases' });
+    const text = h('input', { type: 'text', class: 'tag-input', id: 'new-phrase', maxlength: '80', placeholder: 'A short phrase, like "that was insane"', 'aria-label': 'New phrase' });
+    const role = h('select', { id: 'new-role', 'aria-label': 'Role for the new phrase' },
+      Object.entries(ROLES).map(([v, l]) => h('option', { value: v, text: l })));
+    const draw = () => {
+      clear(list).append(...cfg().phrases.map((p, i) => {
+        const sel = h('select', { 'aria-label': `Role for "${p.text}"` },
+          Object.entries(ROLES).map(([v, l]) => h('option', { value: v, text: l })));
+        sel.value = p.role;
+        sel.addEventListener('change', () => { p.role = sel.value; save(); });
+        return h('div', { class: 'phrase' },
+          h('span', { class: 'phrase-text', text: `“${p.text}”` }), sel,
+          h('button', {
+            class: 'icon-btn', type: 'button', 'aria-label': `Remove "${p.text}"`,
+            onclick: () => { cfg().phrases.splice(i, 1); save(); draw(); },
+          }, icon('x', 14)));
+      }));
+      if (!cfg().phrases.length) list.append(h('p', { class: 'muted', text: 'No phrases yet.' }));
+    };
+    const add = () => {
+      const v = text.value.trim().toLowerCase();
+      if (!v || cfg().phrases.some((p) => p.text === v)) { text.value = ''; return; }
+      cfg().phrases.push({ text: v, role: role.value });
+      text.value = '';
+      save();
+      draw();
+      text.focus();
+    };
+    text.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+    draw();
+    return h('div', {},
+      list,
+      h('div', { class: 'add-row phrase-add' }, text, role, h('button', { class: 'btn small', type: 'button', onclick: add }, icon('plus', 14), 'Add')));
+  }
+
+  function slider() {
+    const id = 'sens';
+    const i = h('input', { type: 'range', id, class: 'range', min: 0, max: 100, step: 1, value: Math.round(cfg().sensitivity * 100), 'aria-describedby': 'sens-d' });
+    const out = h('output', { for: id, class: 'range-out' });
+    const text = () => {
+      const v = Number(i.value);
+      out.textContent = v < 20 ? 'Only the very best' : v < 45 ? 'Picky' : v < 65 ? 'Balanced' : v < 85 ? 'Generous' : 'Everything';
+      i.style.setProperty('--fill', `${v}%`);
+      i.setAttribute('aria-valuetext', out.textContent);
+    };
+    i.addEventListener('input', () => { cfg().sensitivity = Number(i.value) / 100; text(); save(); });
+    text();
+    return h('div', { class: 'sens' },
+      h('div', { class: 'sens-top' }, h('span', { class: 'row-label', text: 'How many moments to save' }), out),
+      i,
+      h('div', { class: 'sens-ends' }, h('span', { text: 'Only the best' }), h('span', { text: 'Catch everything' })),
+      h('p', { class: 'row-desc', id: 'sens-d', text: 'One setting for every game. Clipper also learns from what you keep and delete.' }));
+  }
+
+  function learning() {
+    const box = h('div', { class: 'confirm-row' });
+    const idle = () => clear(box).append(h('button', { class: 'btn', type: 'button', onclick: ask, id: 'reset-learning' }, 'Reset learning'));
+    const ask = () => {
+      clear(box).append(
+        h('span', { class: 'muted', text: 'Forget everything learned from your keeps and deletes?' }),
+        h('button', {
+          class: 'btn danger', type: 'button', onclick: async () => {
+            try { await api.resetLearning(); toast('Learning reset'); } catch (e) { toast(String(e), { kind: 'error' }); }
+            idle();
+          },
+        }, 'Reset'),
+        h('button', { class: 'btn ghost', type: 'button', onclick: idle }, 'Cancel'));
+      box.querySelector('.btn.danger').focus();
+    };
+    idle();
+    return box;
+  }
+
+  function render() {
+    if (!cfg()) return;
+    const c = cfg();
+    const modelNote = store.kws.installed
+      ? h('p', { class: 'callout ok' }, icon('check', 16), 'Voice model installed. Phrases are active when the recorder runs.')
+      : h('p', { class: 'callout warn' }, icon('alert', 16),
+        h('span', {}, "The voice model isn't installed, so phrases won't do anything yet. Everything else works. Put the model in ",
+          h('code', { text: store.kws.dir }), '.'));
+
+    clear(el).append(
+      h('div', { class: 'settings-inner' },
+        h('h1', { text: 'Settings' }),
+        h('p', { class: 'saved-note', text: 'Changes save as you make them.' }),
+
+        section('Moments', null,
+          h('div', { class: 'row wide' }, slider()),
+          row('Save moments automatically', 'Turn off to clip only with the hotkey.', sw('auto', 'auto_clip'), 'auto')),
+
+        section('Sound and alerts', null,
+          row('Listen to my microphone', 'Your reactions are the strongest sign of a good moment.', sw('mic', 'record_mic'), 'mic'),
+          row("Listen to friends' voices", 'Voice chat apps are recorded as their own track.', sw('chat', 'record_chat'), 'chat'),
+          row('Show a pop-up when a clip is saved', null, sw('toast', 'toast'), 'toast'),
+          row('Play a sound when a clip is saved', null, sw('sound', 'sound'), 'sound')),
+
+        section('Hotkeys', null,
+          row('Save the last 30 seconds', 'Works while a game is being recorded.', hotkeyButton('hk-save', 'save_hotkey'), 'hk-save')),
+
+        section('Phrases', null,
+          h('div', { class: 'explain' },
+            h('div', {}, h('strong', { text: 'Heads-up' }), ' never clips on its own. After you say one, a single moderate moment in the next 90 seconds is enough, and the clip starts at the phrase.'),
+            h('div', {}, h('strong', { text: 'Clip it' }), ' saves a clip right away when you say it. From a friend in voice chat, it needs one moderate sound as well.')),
+          modelNote,
+          h('div', { class: 'row wide' }, phrases())),
+
+        section('Storage', null,
+          row('Library size limit', 'Oldest low-scoring unreviewed clips go first when it fills. Kept clips are never removed. 0 means no limit.',
+            numberInput('cap', 'library_cap_gb', { min: 0, max: 10000, step: 1, unit: 'GB' }), 'cap'),
+          row('Delete unreviewed clips after', 'Kept clips stay. 0 means never.',
+            numberInput('exp', 'expire_days', { min: 0, max: 3650, step: 1, unit: 'days' }), 'exp')),
+
+        section('Apps', null,
+          row('Voice chat apps', 'Always recorded as Chat. Use the program name, like discord.exe.', tagList('chat_apps', 'name.exe', 'chatapps'), 'chatapps'),
+          row('Always record', 'Programs Clipper should always treat as games, even if they are not in your library yet. Use the program name.', tagList('games', 'name.exe', 'gameapps'), 'gameapps'),
+          row('Never record', 'Clipper will ignore these programs.', tagList('ignored', 'name.exe', 'ignoreapps'), 'ignoreapps')),
+
+        section('Learning', null,
+          row('What Clipper learned', 'Keeping a clip makes similar moments more likely, deleting makes them less likely, per game. Nothing leaves your PC.', learning(), 'reset-learning')),
+
+        h('details', { class: 'advanced' },
+          h('summary', {}, 'Advanced'),
+          h('div', { class: 'rows' },
+            row('Developer mode', 'Logs what the detector sees (numbers only, no audio or video) so sensitivity can be tuned. Adds a hotkey to mark good moments.',
+              sw('dev', 'developer_mode', render), 'dev'),
+            c.developer_mode ? row('Mark a good moment', 'Press it right after something worth clipping, even if a clip was saved.', hotkeyButton('hk-mark', 'mark_hotkey'), 'hk-mark') : null))));
+  }
+
+  return {
+    el,
+    async show() {
+      try { await refreshConfig(); } catch (e) { toast(`Couldn't load settings: ${e}`, { kind: 'error' }); }
+      render();
+    },
+    onKey: onKeyCapture,
+    capturing: () => capture != null,
+  };
+}

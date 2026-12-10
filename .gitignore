@@ -1,3 +1,4 @@
 /target
 *.log
 /models
+/crates/clipper-app/gen

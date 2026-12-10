@@ -3,6 +3,27 @@ name = "clipper-app"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+build = "build.rs"
 
 [dependencies]
 clipper-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+# custom-protocol makes a plain `cargo build` embed ui/ instead of looking for a dev server.
+tauri = { version = "2", features = ["custom-protocol"] }
+tauri-plugin-single-instance = "2"
+trash = "5"
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dev-dependencies]
+tempfile.workspace = true

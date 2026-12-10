@@ -1,0 +1,159 @@
+import { api } from './api.js';
+import { store, subscribe, startPolling, refreshClips, refreshConfig, visibleClips } from './store.js';
+import { initToasts, toast } from './toast.js';
+import { createLibrary } from './library.js';
+import { createPlayer } from './player.js';
+import { createSettings } from './settings.js';
+import { createHelp } from './help.js';
+import { h, icon, clear, append, bytes } from './util.js';
+
+const app = document.getElementById('app');
+let view = 'library';
+
+// ---- chrome
+const navBtn = (id, label, ic) => h('button', { class: 'nav-btn', type: 'button', 'data-view': id, onclick: () => go(id) }, icon(ic, 16), label);
+const nav = h('nav', { class: 'nav', 'aria-label': 'Main' },
+  navBtn('library', 'Library', 'grid'), navBtn('settings', 'Settings', 'sliders'));
+const statusEl = h('div', { class: 'status' });
+const storageEl = h('div', { class: 'storage' });
+const topbar = h('header', { class: 'topbar' },
+  h('div', { class: 'brand' }, icon('bracket', 22), h('span', { text: 'Clipper' })),
+  nav,
+  h('div', { class: 'spacer' }),
+  storageEl, statusEl);
+const main = h('main', { class: 'main' });
+app.append(topbar, main);
+initToasts(app);
+
+const help = createHelp();
+app.append(help.el);
+
+const library = createLibrary({ openClip, goSettings: () => go('settings') });
+const player = createPlayer({ exit: () => go('library'), showHelp: () => help.open() });
+const settings = createSettings();
+player.el.hidden = true;
+settings.el.hidden = true;
+main.append(library.el, player.el, settings.el);
+
+// ---- routing
+function go(next) {
+  if (view === 'player' && next !== 'player') player.leave();
+  if (view === 'library') library.hide();
+  view = next;
+  library.el.hidden = view !== 'library';
+  player.el.hidden = view !== 'player';
+  settings.el.hidden = view !== 'settings';
+  topbar.classList.toggle('compact', view === 'player');
+  for (const b of nav.children) b.classList.toggle('on', b.dataset.view === (view === 'player' ? 'library' : view));
+  for (const b of nav.children) b.setAttribute('aria-current', b.classList.contains('on') ? 'page' : 'false');
+  if (view === 'library') library.render();
+  if (view === 'settings') settings.show();
+  drawChrome();
+}
+
+function openClip(clip, list) {
+  go('player');
+  player.open(clip, list);
+}
+
+// ---- chrome drawing
+function drawChrome() {
+  const s = store.status;
+  clear(statusEl);
+  if (!s) return;
+  const cls = !s.running ? 'off' : s.problem ? 'warn' : s.recording ? 'rec' : 'idle';
+  statusEl.className = `status ${cls}`;
+  let text;
+  if (!s.running) text = "Recorder isn't running";
+  else if (s.problem) text = s.problem;
+  else if (s.paused) text = 'Paused';
+  else if (s.recording) text = `Recording ${s.recording}`;
+  else text = 'Ready, waiting for a game';
+  statusEl.append(h('span', { class: 'dot', 'aria-hidden': 'true' }), h('span', { class: 'status-text', text, title: text }));
+  if (!s.running) {
+    statusEl.append(h('button', {
+      class: 'btn small', type: 'button', onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        try { await api.startRecorder(); toast('Starting the recorder'); } catch (err) { toast(String(err), { kind: 'error', ms: 6000 }); }
+        setTimeout(() => { e.currentTarget.disabled = false; }, 4000);
+      },
+    }, 'Start'));
+  }
+  clear(storageEl);
+  if (store.loaded) {
+    const frac = store.cap > 0 ? Math.min(1, store.used / store.cap) : 0;
+    const bar = h('span', { class: 'meter-fill' });
+    bar.style.width = `${Math.max(store.used > 0 ? 3 : 0, frac * 100)}%`;
+    storageEl.classList.toggle('full', frac > 0.9);
+    storageEl.title = store.cap > 0 ? `Library: ${bytes(store.used)} of ${bytes(store.cap)}. Kept clips are never removed.` : `Library: ${bytes(store.used)}`;
+    append(storageEl, [
+      h('span', { class: 'storage-text', text: store.cap > 0 ? `${bytes(store.used)} of ${bytes(store.cap)}` : bytes(store.used) }),
+      store.cap > 0 ? h('span', { class: 'meter', role: 'img', 'aria-label': `${Math.round(frac * 100)} percent of the library limit used` }, bar) : null]);
+  }
+}
+
+subscribe((what) => {
+  if (what === 'status') drawChrome();
+  if (what === 'clips') {
+    drawChrome();
+    if (view === 'library') library.render();
+    if (view === 'player') player.onClips();
+  }
+  if (what === 'config' && view === 'library') library.render();
+});
+
+// ---- keyboard
+window.addEventListener('keydown', (e) => {
+  if (settings.capturing()) { settings.onKey(e); return; }
+  if (help.isOpen()) {
+    if (e.key === 'Escape' || e.key === '?') { e.preventDefault(); help.close(); }
+    return;
+  }
+  const t = e.target;
+  const typing = t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
+  if (typing) return;
+  if (e.key === '?' ) { e.preventDefault(); help.open(); return; }
+  if (view === 'player') {
+    // A focused button keeps Enter and Space for itself, so Enter on "Delete" never keeps the clip.
+    if (t instanceof HTMLElement && t.tagName === 'BUTTON' && (e.key === 'Enter' || e.key === ' ')) return;
+    player.onKey(e);
+  } else if (e.key === 'Escape' && view === 'settings') go('library');
+});
+
+// ---- hidden window: stop doing work
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { library.hide(); player.onHidden(); } else player.onVisible();
+});
+
+// ---- `--review <game>` from a second launch or the first
+async function review(gameId) {
+  await refreshClips();
+  if (!gameId) return;
+  store.filter.review = 'unreviewed';
+  store.filter.game = gameId;
+  store.filterTouched = true;
+  store.reviewBanner = true;
+  const list = visibleClips();
+  if (list.length) {
+    // Oldest first reads like the session did.
+    const ordered = [...list].reverse();
+    openClip(ordered[0], ordered);
+  } else {
+    go('library');
+    toast('Nothing to review for that game.');
+  }
+}
+
+async function boot() {
+  go('library');
+  refreshConfig().catch(() => {});
+  startPolling(() => view !== 'settings');
+  await refreshClips();
+  library.render();
+  drawChrome();
+  const initial = await api.initialReview().catch(() => null);
+  if (initial) review(initial);
+  api.on('review-request', (gameId) => review(gameId));
+}
+
+boot();

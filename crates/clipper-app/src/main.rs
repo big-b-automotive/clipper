@@ -1,1 +1,154 @@
-fn main() {}
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod chrome;
+mod cli;
+mod clipboard;
+mod clips;
+mod commands;
+mod export;
+mod pending;
+mod protocol;
+mod recorder;
+mod settings;
+
+use commands::AppState;
+use std::{
+    sync::{Arc, Mutex, atomic::AtomicU64},
+    time::{Duration, Instant},
+};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+
+/// A fresh directory scan per video range request would be wasteful; one second of staleness is harmless.
+struct ScanCache {
+    at: Mutex<Option<(Instant, Vec<clipper_core::library::Clip>)>>,
+}
+
+impl ScanCache {
+    fn find(&self, game: &str, id: &str) -> Option<clipper_core::library::Clip> {
+        let root = clipper_core::paths::clips_dir();
+        let mut g = self.at.lock().unwrap_or_else(|e| e.into_inner());
+        let stale = g
+            .as_ref()
+            .is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(1));
+        if stale {
+            *g = Some((Instant::now(), clipper_core::library::scan(&root)));
+        }
+        let hit = g.as_ref().and_then(|(_, c)| clips::find_in(c, game, id));
+        if hit.is_none() {
+            // A just-recorded clip may not be in the cached scan yet.
+            let fresh = clipper_core::library::scan(&root);
+            let hit = clips::find_in(&fresh, game, id);
+            *g = Some((Instant::now(), fresh));
+            return hit;
+        }
+        hit
+    }
+}
+
+fn focus_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let state = Arc::new(AppState {
+        pending: Mutex::new(pending::PendingDeletes::default()),
+        io: Mutex::new(()),
+        jobs: Mutex::new(Default::default()),
+        next_job: AtomicU64::new(1),
+        initial_review: cli::review_game(&args),
+    });
+    let cache = Arc::new(ScanCache {
+        at: Mutex::new(None),
+    });
+
+    let bg_state = state.clone();
+    let built = tauri::Builder::default()
+        // Must be first: a second launch forwards its arguments here and exits.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            focus_main(app);
+            let _ = app.emit("review-request", cli::review_game(&argv));
+        }))
+        .manage(state.clone())
+        .register_asynchronous_uri_scheme_protocol("clip", move |_ctx, request, responder| {
+            let cache = cache.clone();
+            // File reads must not block the webview thread.
+            std::thread::spawn(move || {
+                let resp = match protocol::parse_path(request.uri().path())
+                    .and_then(|(g, id, kind)| cache.find(&g, &id).map(|c| (c, kind)))
+                {
+                    Some((clip, kind)) => {
+                        let range = request.headers().get("range").and_then(|v| v.to_str().ok());
+                        protocol::serve(&clip, kind, range)
+                    }
+                    None => tauri::http::Response::builder()
+                        .status(404)
+                        .body(Vec::new())
+                        .unwrap_or_default(),
+                };
+                responder.respond(resp);
+            });
+        })
+        .setup(move |app| {
+            if let Some(w) = app.get_webview_window("main")
+                && let Ok(h) = w.hwnd()
+            {
+                chrome::tint_title_bar(h.0 as isize);
+            }
+            export::cleanup_old(
+                &export::exports_root(),
+                Duration::from_secs(86_400),
+                std::time::SystemTime::now(),
+            );
+            let s = bg_state.clone();
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_millis(500));
+                    commands::commit_due(&s);
+                }
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { .. } = event {
+                // Closing the window ends the process; deletes still in their grace period commit now.
+                let st = window.app_handle().state::<Arc<AppState>>();
+                commands::cancel_all_exports(&st);
+                commands::commit_all(&st);
+                window.app_handle().exit(0);
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::list_clips,
+            commands::app_status,
+            commands::get_config,
+            commands::set_config,
+            commands::keep_clip,
+            commands::delete_clip,
+            commands::undo_delete,
+            commands::rename_clip,
+            commands::open_folder,
+            commands::reset_learning,
+            commands::start_recorder,
+            commands::initial_review,
+            commands::export_clip,
+            commands::cancel_export,
+        ])
+        .build(tauri::generate_context!());
+
+    match built {
+        Ok(app) => app.run(move |_app, event| {
+            if let RunEvent::Exit = event {
+                commands::commit_all(&state);
+            }
+        }),
+        Err(e) => {
+            tracing::error!("could not start the window: {e}");
+            std::process::exit(1);
+        }
+    }
+}

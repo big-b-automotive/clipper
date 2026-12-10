@@ -32,6 +32,8 @@ pub enum Action {
     Detected { score: f32 },
     /// Cut this clip now. `end` is never in the future.
     Save(ClipRequest),
+    /// Same, for a clip the user asked for: it is saved even when auto-clipping is off.
+    SaveManual(ClipRequest),
 }
 
 /// Every threshold in one place: all of them are guesses until developer logs say otherwise.
@@ -88,6 +90,8 @@ struct Tuning {
     force_slack: i64,
     cooldown: i64,
     manual_len: i64,
+    /// Recorded after a manual trigger, so the moment is not cut off.
+    manual_tail: i64,
     /// Shorter than this is not worth a file.
     min_useful: i64,
     black_luma: f32,
@@ -139,6 +143,7 @@ impl Default for Tuning {
             force_slack: 2 * SECOND,
             cooldown: 5 * SECOND,
             manual_len: 30 * SECOND,
+            manual_tail: 8 * SECOND,
             min_useful: 2 * SECOND,
             black_luma: 0.05,
             still: 0.002,
@@ -259,6 +264,8 @@ struct Pending {
     reasons: BTreeSet<Reason>,
     /// Set when a heads-up was active: the clip then starts at the phrase.
     armed_start: Option<i64>,
+    /// The user asked for this clip: its fixed start and end.
+    manual: Option<(i64, i64)>,
 }
 
 struct Armed {
@@ -452,11 +459,17 @@ impl Detector {
         out
     }
 
-    /// The save hotkey: clips the last 30 s immediately.
+    /// A clip has been announced but not cut yet.
+    pub fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// The save hotkey: clips the last 30 s plus a short tail.
     pub fn push_hotkey(&mut self, t: i64) -> Vec<Action> {
         let mut out = Vec::new();
         self.now = self.now.max(t);
         self.tick();
+        self.resolve_due(&mut out);
         self.manual(t, Reason::Hotkey, &mut out);
         self.housekeeping(&mut out);
         out
@@ -621,6 +634,7 @@ impl Detector {
                     score,
                     reasons,
                     armed_start: None,
+                    manual: None,
                 });
             }
         }
@@ -631,38 +645,50 @@ impl Detector {
         }
     }
 
-    /// Hotkey and spoken "clip that": the last 30 s, absorbing any pending auto clip.
+    /// Hotkey and spoken "clip that": the last 30 s and a tail, absorbing any pending clip.
+    /// The cut happens once the tail is over, or at `flush` if the session ends first.
     fn manual(&mut self, t: i64, reason: Reason, out: &mut Vec<Action>) {
         let tu = &self.tu;
         let mut start = t - tu.manual_len;
         let mut max_len = tu.max_len;
-        let mut reasons = BTreeSet::from([reason]);
-        if let Some(p) = self.pending.take() {
-            start = start.min(p.armed_start.unwrap_or(p.first - tu.before));
+        if let Some(p) = &self.pending {
+            start = start.min(match p.manual {
+                Some((s, _)) => s,
+                None => p.armed_start.unwrap_or(p.first - tu.before),
+            });
             if p.armed_start.is_some() {
                 max_len = tu.armed_max;
             }
-            reasons.extend(p.reasons);
         }
         start = start.max(self.avail_start(t));
-        if t - start > max_len {
-            start = t - max_len;
-        }
         if t - start < tu.min_useful {
             return;
         }
-        self.prev_end = self.prev_end.max(t);
-        out.push(Action::Detected { score: 1.0 });
-        out.push(Action::Save(ClipRequest {
-            start,
-            end: t,
+        let until = t + tu.manual_tail;
+        start = start.max(until - max_len);
+        let p = self.pending.get_or_insert_with(|| Pending {
+            first: t,
+            last: t,
             score: 1.0,
-            reasons: reasons.into_iter().collect(),
-        }));
+            reasons: BTreeSet::new(),
+            armed_start: None,
+            manual: None,
+        });
+        p.last = p.last.max(t);
+        p.score = 1.0;
+        p.reasons.insert(reason);
+        p.manual = Some((start, until));
+        out.push(Action::Detected { score: 1.0 });
     }
 
     fn resolve_due(&mut self, out: &mut Vec<Action>) {
         let Some(p) = &self.pending else { return };
+        if let Some((_, until)) = p.manual {
+            if self.now >= until {
+                self.finalize(self.now, out);
+            }
+            return;
+        }
         let (anchor, max_len) = self.anchor_and_max(p);
         // Without this, continuous excitement would keep extending the clip forever.
         let forced = p.last - anchor >= max_len - self.tu.after - self.tu.force_slack;
@@ -680,6 +706,20 @@ impl Detector {
 
     fn finalize(&mut self, now: i64, out: &mut Vec<Action>) {
         let Some(p) = self.pending.take() else { return };
+        if let Some((start, until)) = p.manual {
+            let end = until.min(now);
+            let start = start.max(self.avail_start(now));
+            self.prev_end = self.prev_end.max(end);
+            if end > start {
+                out.push(Action::SaveManual(ClipRequest {
+                    start,
+                    end,
+                    score: p.score,
+                    reasons: p.reasons.into_iter().collect(),
+                }));
+            }
+            return;
+        }
         let (anchor, max_len) = self.anchor_and_max(&p);
         let tu = &self.tu;
         let mut end = (p.last + tu.after).min(now);
@@ -1294,23 +1334,71 @@ mod tests {
         assert!(saves[1].start >= first_end);
     }
 
+    fn manual_saves(s: &Sim) -> Vec<ClipRequest> {
+        s.log
+            .iter()
+            .filter_map(|(_, a)| match a {
+                Action::SaveManual(c) => Some(c.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
-    fn hotkey_saves_last_30s_immediately() {
+    fn hotkey_saves_last_30s_and_a_tail() {
         let mut s = Sim::new();
         s.run(60);
         let t = s.t();
         let a = s.det.push_hotkey(t);
-        assert_eq!(a.len(), 2);
-        assert!(matches!(a[0], Action::Detected { .. }));
+        assert_eq!(a, vec![Action::Detected { score: 1.0 }]);
+        s.push(a);
+        s.run(7);
+        assert!(manual_saves(&s).is_empty() && s.det.has_pending());
+        s.run(3);
         assert_eq!(
-            a[1],
-            Action::Save(ClipRequest {
+            manual_saves(&s),
+            vec![ClipRequest {
                 start: t - 30 * SECOND,
-                end: t,
+                end: t + 8 * SECOND,
                 score: 1.0,
                 reasons: vec![Reason::Hotkey]
-            })
+            }]
         );
+        assert!(!s.det.has_pending());
+    }
+
+    #[test]
+    fn ending_the_session_mid_tail_keeps_what_there_is() {
+        let mut s = Sim::new();
+        s.run(60);
+        let t = s.t();
+        s.det.push_hotkey(t);
+        let a = s.det.flush(t + 2 * SECOND);
+        let Some(Action::SaveManual(c)) = a.first() else {
+            panic!("{a:?}")
+        };
+        assert_eq!((c.start, c.end), (t - 30 * SECOND, t + 2 * SECOND));
+        // Closed in the very same instant still saves the past.
+        let mut s = Sim::new();
+        s.run(60);
+        let t = s.t();
+        s.det.push_hotkey(t);
+        assert!(matches!(s.det.flush(t)[0], Action::SaveManual(_)));
+    }
+
+    #[test]
+    fn second_press_during_the_tail_extends_the_same_clip() {
+        let mut s = Sim::new();
+        s.run(90);
+        let t = s.t();
+        s.det.push_hotkey(t);
+        s.run(5);
+        let t2 = s.t();
+        s.det.push_hotkey(t2);
+        s.run(20);
+        let m = manual_saves(&s);
+        assert_eq!(m.len(), 1);
+        assert_eq!((m[0].start, m[0].end), (t - 30 * SECOND, t2 + 8 * SECOND));
     }
 
     #[test]
@@ -1322,12 +1410,13 @@ mod tests {
         let t = s.t();
         let a = s.det.push_hotkey(t);
         s.push(a);
-        // Auto trigger right after the hotkey clip is held back by the cooldown.
+        // An auto trigger during the tail joins the clip instead of making another.
         s.step(scream);
         s.run(30);
-        let saves = s.saves();
+        assert!(s.saves().is_empty());
+        let saves = manual_saves(&s);
         assert_eq!(saves.len(), 1, "{saves:?}");
-        assert_eq!(saves[0].end, t);
+        assert_eq!(saves[0].end, t + 8 * SECOND);
         assert_eq!(saves[0].reasons, vec![Reason::Hotkey, Reason::Mic]);
     }
 
@@ -1335,12 +1424,9 @@ mod tests {
     fn hotkey_early_in_session_cannot_reach_before_it() {
         let mut s = Sim::new();
         s.run(10);
-        let t = s.t();
-        let a = s.det.push_hotkey(t);
-        let Some(Action::Save(c)) = a.get(1) else {
-            panic!("{a:?}")
-        };
-        assert_eq!(c.start, 0);
+        s.det.push_hotkey(s.t());
+        s.run(10);
+        assert_eq!(manual_saves(&s)[0].start, 0);
         // Nothing buffered at all: no clip.
         let mut fresh = Detector::new(0.5, Weights::default());
         assert!(fresh.push_hotkey(5).is_empty());
@@ -1351,13 +1437,11 @@ mod tests {
         let mut s = Sim::new();
         s.run(60);
         let t = s.t();
-        let a = s
-            .det
+        s.det
             .push_phrase(&phrase(t, PhraseRole::ClipIt, Track::Mic));
-        let Some(Action::Save(c)) = a.get(1) else {
-            panic!("{a:?}")
-        };
-        assert_eq!((c.start, c.end), (t - 30 * SECOND, t));
+        s.run(10);
+        let c = &manual_saves(&s)[0];
+        assert_eq!((c.start, c.end), (t - 30 * SECOND, t + 8 * SECOND));
         assert_eq!(c.reasons, vec![Reason::Phrase]);
     }
 

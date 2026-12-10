@@ -6,6 +6,7 @@ import { createPlayer } from './player.js';
 import { createSettings } from './settings.js';
 import { createHelp } from './help.js';
 import { createAddGame } from './addgame.js';
+import { createWindowButtons } from './titlebar.js';
 import { h, icon, clear, append, bytes } from './util.js';
 
 const app = document.getElementById('app');
@@ -16,12 +17,14 @@ const navBtn = (id, label, ic) => h('button', { class: 'nav-btn', type: 'button'
 const nav = h('nav', { class: 'nav', 'aria-label': 'Main' },
   navBtn('library', 'Library', 'grid'), navBtn('settings', 'Settings', 'sliders'));
 const statusEl = h('div', { class: 'status' });
-const storageEl = h('div', { class: 'storage' });
-const topbar = h('header', { class: 'topbar' },
+const storageEl = h('div', { class: 'storage', 'data-tauri-drag-region': true });
+// Tauri only drags from the exact element that carries the attribute; the rest of the bar's
+// passive parts let the pointer through to it (see app.css).
+const topbar = h('header', { class: 'topbar', 'data-tauri-drag-region': true },
   h('div', { class: 'brand' }, icon('bracket', 22), h('span', { text: 'Clipper' })),
   nav,
   h('div', { class: 'spacer' }),
-  storageEl, statusEl);
+  storageEl, statusEl, createWindowButtons());
 const main = h('main', { class: 'main' });
 app.append(topbar, main);
 initToasts(app);
@@ -74,6 +77,7 @@ function drawChrome() {
   else if (s.problem) text = s.problem;
   else if (s.paused) text = 'Paused';
   else if (s.recording) text = `Recording ${s.recording}`;
+  else if (s.background) text = `${s.background} is in the background`;
   else text = 'Ready, waiting for a game';
   statusEl.append(h('span', { class: 'dot', 'aria-hidden': 'true' }), h('span', { class: 'status-text', text, title: text }));
   if (!s.running) {

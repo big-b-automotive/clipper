@@ -4,6 +4,8 @@ import { api } from './api.js';
 
 export const store = {
   clips: [],
+  // Triggered but not saved yet; the library shows a placeholder for each.
+  pending: [],
   games: [],
   used: 0,
   cap: 0,
@@ -33,6 +35,7 @@ export async function refreshClips() {
     if (sig === sigClips) return;
     sigClips = sig;
     store.clips = l.clips;
+    store.pending = l.pending;
     store.games = l.games;
     store.used = l.used_bytes;
     store.cap = l.cap_bytes;
@@ -95,4 +98,10 @@ export function visibleClips() {
   return store.clips.filter((c) =>
     (f.review === 'all' || (f.review === 'kept' ? c.review === 'kept' : c.review === 'unreviewed')) &&
     (!f.game || c.game_id === f.game));
+}
+
+/** Clips still being saved, under the same filters. They are always unreviewed. */
+export function visiblePending() {
+  const f = store.filter;
+  return store.pending.filter((c) => f.review !== 'kept' && (!f.game || c.game_id === f.game));
 }

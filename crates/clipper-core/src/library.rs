@@ -1,6 +1,10 @@
 use crate::{config::Config, types::Reason};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::{
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -30,7 +34,10 @@ pub struct ClipMeta {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clip {
     pub meta: ClipMeta,
+    /// Folder of the video.
     pub dir: PathBuf,
+    /// Folder of the metadata.
+    pub meta_dir: PathBuf,
     pub bytes: u64,
 }
 
@@ -38,31 +45,46 @@ impl Clip {
     pub fn video(&self) -> PathBuf {
         self.dir.join(format!("{}.mp4", self.meta.id))
     }
-    pub fn thumbnail(&self) -> PathBuf {
-        self.dir.join(format!("{}.jpg", self.meta.id))
-    }
     pub fn sidecar(&self) -> PathBuf {
-        self.dir.join(format!("{}.json", self.meta.id))
+        self.meta_dir.join(format!("{}.json", self.meta.id))
+    }
+    /// Separate thumbnail of a clip from before covers were embedded in the mp4.
+    pub fn legacy_thumbnail(&self) -> PathBuf {
+        self.dir.join(format!("{}.jpg", self.meta.id))
     }
 }
 
-/// All complete clips under `root`, newest first. Skips anything malformed.
-pub fn scan(root: &Path) -> Vec<Clip> {
+fn subdirs(root: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect()
+}
+
+fn json_files(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+        .collect()
+}
+
+/// All complete clips, newest first: metadata under `meta_root` whose video exists under
+/// `root`. Skips anything malformed.
+pub fn scan(root: &Path, meta_root: &Path) -> Vec<Clip> {
     let mut clips = Vec::new();
-    let Ok(games) = std::fs::read_dir(root) else {
-        return clips;
-    };
-    for game in games.flatten() {
-        let dir = game.path();
-        let Ok(files) = std::fs::read_dir(&dir) else {
+    for meta_dir in subdirs(meta_root) {
+        let Some(game) = meta_dir.file_name() else {
             continue;
         };
-        for file in files.flatten() {
-            let path = file.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            if let Some(clip) = load(&dir, &path) {
+        let dir = root.join(game);
+        for file in json_files(&meta_dir) {
+            if let Some(clip) = load(&dir, &meta_dir, &file) {
                 clips.push(clip);
             }
         }
@@ -71,7 +93,7 @@ pub fn scan(root: &Path) -> Vec<Clip> {
     clips
 }
 
-fn load(dir: &Path, sidecar: &Path) -> Option<Clip> {
+fn load(dir: &Path, meta_dir: &Path, sidecar: &Path) -> Option<Clip> {
     let meta: ClipMeta = crate::paths::read_json(sidecar)?;
     // A sidecar whose name disagrees with its id would make `Clip` paths point elsewhere.
     if sidecar.file_stem()?.to_str()? != meta.id {
@@ -80,12 +102,106 @@ fn load(dir: &Path, sidecar: &Path) -> Option<Clip> {
     let clip = Clip {
         meta,
         dir: dir.to_path_buf(),
+        meta_dir: meta_dir.to_path_buf(),
         bytes: 0,
     };
     let video = std::fs::metadata(clip.video()).ok()?;
-    let size = |p: PathBuf| std::fs::metadata(p).map_or(0, |m| m.len());
-    let bytes = video.len() + size(clip.thumbnail()) + size(clip.sidecar());
-    Some(Clip { bytes, ..clip })
+    Some(Clip {
+        bytes: video.len(),
+        ..clip
+    })
+}
+
+/// Moves metadata that older versions kept next to the videos into `meta_root`, then drops
+/// metadata whose video was deleted.
+pub fn tidy(root: &Path, meta_root: &Path) {
+    // A missing root may be an unplugged drive, which says nothing about its clips.
+    if !root.is_dir() {
+        return;
+    }
+    for dir in subdirs(root) {
+        let Some(game) = dir.file_name() else {
+            continue;
+        };
+        for file in json_files(&dir) {
+            // Only files that really are ours: the folder is the user's.
+            let Some(clip) = load(&dir, &dir, &file) else {
+                continue;
+            };
+            let target = meta_root.join(game).join(format!("{}.json", clip.meta.id));
+            if target.exists() || crate::paths::write_json(&target, &clip.meta).is_ok() {
+                let _ = std::fs::remove_file(&file);
+            }
+        }
+    }
+    for meta_dir in subdirs(meta_root) {
+        let Some(game) = meta_dir.file_name() else {
+            continue;
+        };
+        for file in json_files(&meta_dir) {
+            let Some(stem) = file.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let video = root.join(game).join(format!("{stem}.mp4"));
+            // Any error other than "not found" leaves the metadata alone.
+            if matches!(video.try_exists(), Ok(false)) {
+                let _ = std::fs::remove_file(&file);
+            }
+        }
+        // Fails unless empty, which is the point.
+        let _ = std::fs::remove_dir(&meta_dir);
+    }
+}
+
+/// The JPEG embedded as the mp4's cover. Reads only the file's index, not the video.
+pub fn cover(video: &Path) -> Option<Vec<u8>> {
+    let mut f = File::open(video).ok()?;
+    let end = f.metadata().ok()?.len();
+    let mut pos = 0;
+    while pos + 8 <= end {
+        f.seek(SeekFrom::Start(pos)).ok()?;
+        let mut h = [0u8; 16];
+        f.read_exact(&mut h[..8]).ok()?;
+        let mut size = u64::from(u32::from_be_bytes(h[..4].try_into().ok()?));
+        let mut head = 8;
+        if size == 1 {
+            f.read_exact(&mut h[8..]).ok()?;
+            size = u64::from_be_bytes(h[8..].try_into().ok()?);
+            head = 16;
+        }
+        if size < head {
+            return None;
+        }
+        if &h[4..8] == b"moov" {
+            if size > 64 << 20 {
+                return None;
+            }
+            let mut moov = vec![0; (size - head) as usize];
+            f.read_exact(&mut moov).ok()?;
+            let meta = atom(atom(&moov, b"udta")?, b"meta")?;
+            // `meta` starts with 4 version bytes, `data` with 8 bytes of type and locale.
+            let covr = atom(atom(meta.get(4..)?, b"ilst")?, b"covr")?;
+            let jpg = atom(covr, b"data")?.get(8..)?;
+            return jpg.starts_with(&[0xff, 0xd8]).then(|| jpg.to_vec());
+        }
+        pos = pos.checked_add(size)?;
+    }
+    None
+}
+
+/// Body of the first child atom called `name`.
+fn atom<'a>(mut b: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
+    while b.len() >= 8 {
+        let size = u32::from_be_bytes(b[..4].try_into().ok()?) as usize;
+        if size < 8 || size > b.len() {
+            return None;
+        }
+        if &b[4..8] == name {
+            return Some(&b[8..size]);
+        }
+        b = &b[size..];
+    }
+    None
 }
 
 const DAY_S: u64 = 86_400;
@@ -132,7 +248,7 @@ pub fn plan_cleanup(clips: &[Clip], config: &Config, now_unix: u64) -> Vec<Clip>
 pub fn remove(clip: &Clip) -> std::io::Result<()> {
     // Sidecar first: its absence marks the clip incomplete for readers mid-removal.
     let mut first_err = None;
-    for path in [clip.sidecar(), clip.video(), clip.thumbnail()] {
+    for path in [clip.sidecar(), clip.video(), clip.legacy_thumbnail()] {
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -164,20 +280,96 @@ mod tests {
     }
 
     fn write_clip(root: &Path, m: &ClipMeta, size: usize) {
-        let dir = root.join(&m.game_id);
+        let dir = root.join("clips").join(&m.game_id);
+        let meta = root.join("meta").join(&m.game_id);
         fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&meta).unwrap();
         fs::write(dir.join(format!("{}.mp4", m.id)), vec![0u8; size]).unwrap();
         fs::write(
-            dir.join(format!("{}.json", m.id)),
+            meta.join(format!("{}.json", m.id)),
             serde_json::to_vec(m).unwrap(),
         )
         .unwrap();
+    }
+
+    fn scan(root: &Path) -> Vec<Clip> {
+        super::scan(&root.join("clips"), &root.join("meta"))
+    }
+
+    fn tidy(root: &Path) {
+        super::tidy(&root.join("clips"), &root.join("meta"));
+    }
+
+    #[test]
+    fn tidy_drops_metadata_of_deleted_videos_only() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        write_clip(root, &meta("a", 1, 0.5, Review::Unreviewed), 4);
+        write_clip(root, &meta("b", 1, 0.5, Review::Kept), 4);
+        fs::remove_file(root.join("clips/game/a.mp4")).unwrap();
+        tidy(root);
+        assert!(!root.join("meta/game/a.json").exists());
+        assert!(root.join("meta/game/b.json").exists());
+        // The whole library gone (unplugged drive) must not wipe metadata.
+        fs::rename(root.join("clips"), root.join("away")).unwrap();
+        tidy(root);
+        assert!(root.join("meta/game/b.json").exists());
+        fs::rename(root.join("away"), root.join("clips")).unwrap();
+        // The game's folder deleted: its metadata folder goes too.
+        fs::remove_dir_all(root.join("clips/game")).unwrap();
+        tidy(root);
+        assert!(!root.join("meta/game").exists());
+    }
+
+    #[test]
+    fn tidy_moves_old_sidecars_and_leaves_foreign_files() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        write_clip(root, &meta("a", 1, 0.5, Review::Kept), 4);
+        fs::rename(
+            root.join("meta/game/a.json"),
+            root.join("clips/game/a.json"),
+        )
+        .unwrap();
+        fs::write(root.join("clips/game/notes.json"), b"{}").unwrap();
+        assert!(scan(root).is_empty());
+        tidy(root);
+        assert_eq!(scan(root)[0].meta.review, Review::Kept);
+        assert!(!root.join("clips/game/a.json").exists());
+        assert!(root.join("clips/game/notes.json").exists());
+    }
+
+    #[test]
+    fn cover_survives_junk() {
+        fn bx(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut v = (body.len() as u32 + 8).to_be_bytes().to_vec();
+            v.extend_from_slice(name);
+            v.extend_from_slice(body);
+            v
+        }
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x.mp4");
+        let jpg = [0xff, 0xd8, 1, 2];
+        let data = bx(b"data", &[&[0; 8][..], &jpg].concat());
+        let ilst = bx(b"ilst", &[bx(b"name", b"x"), bx(b"covr", &data)].concat());
+        let meta = bx(b"meta", &[&[0; 4][..], &ilst].concat());
+        let file = [bx(b"ftyp", b"isom"), bx(b"moov", &bx(b"udta", &meta))].concat();
+        fs::write(&p, &file).unwrap();
+        assert_eq!(cover(&p).as_deref(), Some(&jpg[..]));
+        for n in 0..file.len() {
+            fs::write(&p, &file[..n]).unwrap();
+            assert_eq!(cover(&p), None);
+        }
+        fs::write(&p, [0; 64]).unwrap();
+        assert_eq!(cover(&p), None);
+        assert_eq!(cover(&d.path().join("none")), None);
     }
 
     fn fake(id: &str, created: u64, score: f32, review: Review, bytes: u64) -> Clip {
         Clip {
             meta: meta(id, created, score, review),
             dir: PathBuf::from("x"),
+            meta_dir: PathBuf::from("x"),
             bytes,
         }
     }
@@ -189,20 +381,20 @@ mod tests {
         write_clip(root, &meta("a", 100, 0.5, Review::Unreviewed), 10);
         write_clip(root, &meta("b", 200, 0.5, Review::Kept), 10);
         // Sidecar without video, garbage sidecar, mismatched id, stray file.
-        let g = root.join("game");
+        let g = root.join("meta/game");
         fs::write(
             g.join("c.json"),
             serde_json::to_vec(&meta("c", 1, 0.0, Review::Kept)).unwrap(),
         )
         .unwrap();
         fs::write(g.join("d.json"), b"{not json").unwrap();
-        fs::write(g.join("e.mp4"), b"x").unwrap();
+        fs::write(root.join("clips/game/e.mp4"), b"x").unwrap();
         fs::write(
             g.join("f.json"),
             serde_json::to_vec(&meta("zzz", 1, 0.0, Review::Kept)).unwrap(),
         )
         .unwrap();
-        fs::write(root.join("stray.json"), b"{}").unwrap();
+        fs::write(root.join("meta/stray.json"), b"{}").unwrap();
         let clips = scan(root);
         let ids: Vec<_> = clips.iter().map(|c| c.meta.id.as_str()).collect();
         assert_eq!(ids, ["b", "a"]);
@@ -262,9 +454,11 @@ mod tests {
         let m = meta("a", 1, 0.5, Review::Unreviewed);
         write_clip(dir.path(), &m, 4);
         let clip = scan(dir.path()).remove(0);
-        fs::write(clip.thumbnail(), b"jpg").unwrap();
+        fs::write(clip.legacy_thumbnail(), b"jpg").unwrap();
         remove(&clip).unwrap();
-        assert!(!clip.video().exists() && !clip.sidecar().exists() && !clip.thumbnail().exists());
+        assert!(
+            !clip.video().exists() && !clip.sidecar().exists() && !clip.legacy_thumbnail().exists()
+        );
         remove(&clip).unwrap();
     }
 }

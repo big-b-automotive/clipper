@@ -32,12 +32,15 @@ impl ScanCache {
             .as_ref()
             .is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(1));
         if stale {
-            *g = Some((Instant::now(), clipper_core::library::scan(&root)));
+            *g = Some((
+                Instant::now(),
+                clipper_core::library::scan(&root, &clipper_core::paths::meta_dir()),
+            ));
         }
         let hit = g.as_ref().and_then(|(_, c)| clips::find_in(c, game, id));
         if hit.is_none() {
             // A just-recorded clip may not be in the cached scan yet.
-            let fresh = clipper_core::library::scan(&root);
+            let fresh = clipper_core::library::scan(&root, &clipper_core::paths::meta_dir());
             let hit = clips::find_in(&fresh, game, id);
             *g = Some((Instant::now(), fresh));
             return hit;
@@ -80,13 +83,14 @@ fn main() {
             // File reads must not block the webview thread.
             std::thread::spawn(move || {
                 let resp = match protocol::parse_path(request.uri().path())
-                    .and_then(|(g, id, kind)| cache.find(&g, &id).map(|c| (c, kind)))
+                    .map(|(g, id, kind)| (cache.find(&g, &id), id, kind))
                 {
-                    Some((clip, kind)) => {
+                    Some((Some(clip), _, kind)) => {
                         let range = request.headers().get("range").and_then(|v| v.to_str().ok());
                         protocol::serve(&clip, kind, range)
                     }
-                    None => tauri::http::Response::builder()
+                    Some((None, id, protocol::Kind::Thumb)) => protocol::serve_pending(&id),
+                    _ => tauri::http::Response::builder()
                         .status(404)
                         .body(Vec::new())
                         .unwrap_or_default(),
@@ -100,6 +104,11 @@ fn main() {
             {
                 chrome::tint_title_bar(h.0 as isize);
             }
+            // Also done by the recorder, which may not be running.
+            clipper_core::library::tidy(
+                &clipper_core::paths::clips_dir(),
+                &clipper_core::paths::meta_dir(),
+            );
             export::cleanup_old(
                 &export::exports_root(),
                 Duration::from_secs(86_400),

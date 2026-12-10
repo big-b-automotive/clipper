@@ -36,6 +36,7 @@ use windows::{
 struct Args {
     opts: worker::Opts,
     render_toast: Option<PathBuf>,
+    render_warning: bool,
     toast_capturable: bool,
 }
 
@@ -61,6 +62,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Args {
             "--test-save-after" => a.opts.test_save_after = secs(it.next()),
             "--exit-after" => a.opts.exit_after = secs(it.next()),
             "--render-toast" => a.render_toast = it.next().map(PathBuf::from),
+            "--render-warning" => a.render_warning = true,
+            "--min-free" => {
+                a.opts.min_free = it.next().and_then(|v| v.parse().ok());
+            }
             "--toast-capturable" => a.toast_capturable = true,
             _ => {}
         }
@@ -98,7 +103,12 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     if let Some(p) = &args.render_toast {
-        if let Err(e) = toast::write_preview_bmp(p, 2.0) {
+        let kind = if args.render_warning {
+            shared::ToastKind::LowDisk(312 << 20)
+        } else {
+            shared::ToastKind::Saved
+        };
+        if let Err(e) = toast::write_preview_bmp(p, 2.0, kind) {
             eprintln!("render failed: {e:#}");
         }
         return;

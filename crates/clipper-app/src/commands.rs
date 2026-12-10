@@ -48,7 +48,7 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 fn find(game_id: &str, id: &str) -> Res<Clip> {
-    clips::find(&paths::clips_dir(), game_id, id)
+    clips::find(&paths::clips_dir(), &paths::meta_dir(), game_id, id)
         .ok_or_else(|| "That clip no longer exists.".to_string())
 }
 
@@ -63,7 +63,14 @@ fn learn(meta: &ClipMeta, kept: bool) {
 #[tauri::command]
 pub fn list_clips(state: St) -> Listing {
     let hidden = lock(&state.pending).hidden();
-    clips::listing(&paths::clips_dir(), &hidden, Config::load().library_cap_gb)
+    let status = recorder::live();
+    clips::listing(
+        &paths::clips_dir(),
+        &paths::meta_dir(),
+        status,
+        &hidden,
+        Config::load().library_cap_gb,
+    )
 }
 
 #[tauri::command]
@@ -195,12 +202,13 @@ pub fn commit_delete(state: &AppState, clip: &Clip) {
             .map_or(clip.meta.review == Review::Unreviewed, |m| {
                 m.review == Review::Unreviewed
             });
-        let files: Vec<PathBuf> = [clip.sidecar(), clip.video(), clip.thumbnail()]
+        let files: Vec<PathBuf> = [clip.video(), clip.legacy_thumbnail()]
             .into_iter()
             .filter(|p| p.exists())
             .collect();
         match trash::delete_all(&files) {
             Ok(()) => {
+                let _ = std::fs::remove_file(clip.sidecar());
                 if was_unreviewed {
                     learn(&clip.meta, false);
                 }

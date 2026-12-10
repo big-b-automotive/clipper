@@ -28,6 +28,14 @@ pub fn learned_file() -> PathBuf {
 pub fn status_file() -> PathBuf {
     data_dir().join("status.json")
 }
+/// One metadata file per clip, `<game_id>/<id>.json`, so the clips folder holds only videos.
+pub fn meta_dir() -> PathBuf {
+    data_dir().join("clips")
+}
+/// Preview frames of clips still being saved.
+pub fn pending_dir() -> PathBuf {
+    data_dir().join("pending")
+}
 pub fn devlog_dir() -> PathBuf {
     data_dir().join("devlogs")
 }

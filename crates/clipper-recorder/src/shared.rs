@@ -26,7 +26,8 @@ pub enum Event {
     MarkHotkey,
     TogglePause,
     Quit,
-    SaveDone(String, SaveResult),
+    /// Game id, clip id.
+    SaveDone(String, String, SaveResult),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,8 +50,16 @@ pub struct Hotkeys {
     pub mark: Option<Hotkey>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastKind {
+    Saved,
+    /// Bytes left.
+    LowDisk(u64),
+}
+
 #[derive(Clone, Debug)]
 pub struct ToastReq {
+    pub kind: ToastKind,
     pub game: String,
     /// The game's window, used to find its monitor. 0 means primary.
     pub hwnd: isize,

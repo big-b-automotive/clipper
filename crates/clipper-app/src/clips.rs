@@ -5,10 +5,14 @@ use anyhow::{Context, Result, bail};
 use clipper_core::{
     library::{self, Clip, ClipMeta, Review},
     paths,
+    status::{PendingClip, Status},
     types::Reason,
 };
 use serde::Serialize;
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 pub type ClipKey = (String, String);
 
@@ -24,6 +28,13 @@ pub struct ClipDto {
     pub review: Review,
     pub title: Option<String>,
     pub bytes: u64,
+}
+
+/// A clip the recorder has announced but not finished.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct PendingDto {
+    #[serde(flatten)]
+    pub clip: PendingClip,
     pub has_thumb: bool,
 }
 
@@ -36,6 +47,7 @@ pub struct GameDto {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Listing {
     pub clips: Vec<ClipDto>,
+    pub pending: Vec<PendingDto>,
     pub games: Vec<GameDto>,
     pub used_bytes: u64,
     pub cap_bytes: u64,
@@ -55,14 +67,32 @@ impl From<&Clip> for ClipDto {
             review: c.meta.review,
             title: c.meta.title.clone(),
             bytes: c.bytes,
-            has_thumb: c.thumbnail().is_file(),
         }
     }
 }
 
 /// Clips pending deletion are hidden so the UI looks instant while undo is still possible.
-pub fn listing(root: &Path, hidden: &HashSet<ClipKey>, cap_gb: f32) -> Listing {
-    let all = library::scan(root);
+///
+/// `status` must be read before calling: the recorder writes a clip before taking it off the
+/// pending list, so that order can show a clip twice (filtered here) but never lose it.
+pub fn listing(
+    root: &Path,
+    meta_root: &Path,
+    status: Option<Status>,
+    hidden: &HashSet<ClipKey>,
+    cap_gb: f32,
+) -> Listing {
+    let all = library::scan(root, meta_root);
+    let pending = status
+        .map(|s| s.pending)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| find_in(&all, &p.game_id, &p.id).is_none())
+        .map(|clip| PendingDto {
+            has_thumb: pending_thumbnail(&clip.id).is_some_and(|p| p.is_file()),
+            clip,
+        })
+        .collect();
     let visible: Vec<&Clip> = all
         .iter()
         .filter(|c| !hidden.contains(&(c.meta.game_id.clone(), c.meta.id.clone())))
@@ -88,6 +118,7 @@ pub fn listing(root: &Path, hidden: &HashSet<ClipKey>, cap_gb: f32) -> Listing {
             .iter()
             .filter(|c| c.meta.review == Review::Unreviewed)
             .count(),
+        pending,
         clips: visible.iter().map(|c| ClipDto::from(*c)).collect(),
         games,
         cap_bytes,
@@ -101,8 +132,14 @@ pub fn find_in(clips: &[Clip], game_id: &str, id: &str) -> Option<Clip> {
         .cloned()
 }
 
-pub fn find(root: &Path, game_id: &str, id: &str) -> Option<Clip> {
-    find_in(&library::scan(root), game_id, id)
+pub fn find(root: &Path, meta_root: &Path, game_id: &str, id: &str) -> Option<Clip> {
+    find_in(&library::scan(root, meta_root), game_id, id)
+}
+
+/// The id may come from the page, so anything that is not a plain clip id is refused.
+pub fn pending_thumbnail(id: &str) -> Option<PathBuf> {
+    let ok = !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+    ok.then(|| paths::pending_dir().join(format!("{id}.jpg")))
 }
 
 /// Re-read the sidecar so a concurrent recorder update is not overwritten with stale data.
@@ -179,10 +216,10 @@ mod tests {
     fn find_only_matches_scanned_clips() {
         let d = tempfile::tempdir().unwrap();
         write_clip(d.path(), &meta("a", "1", 10, Review::Unreviewed), 4);
-        assert!(find(d.path(), "a", "1").is_some());
-        assert!(find(d.path(), "a", "..\\1").is_none());
-        assert!(find(d.path(), "b", "1").is_none());
-        assert!(find(d.path(), "a", "2").is_none());
+        assert!(find(d.path(), d.path(), "a", "1").is_some());
+        assert!(find(d.path(), d.path(), "a", "..\\1").is_none());
+        assert!(find(d.path(), d.path(), "b", "1").is_none());
+        assert!(find(d.path(), d.path(), "a", "2").is_none());
     }
 
     #[test]
@@ -192,7 +229,7 @@ mod tests {
         write_clip(d.path(), &meta("b", "2", 20, Review::Kept), 100);
         let mut hidden = HashSet::new();
         hidden.insert(("a".to_string(), "1".to_string()));
-        let l = listing(d.path(), &hidden, 1.0);
+        let l = listing(d.path(), d.path(), None, &hidden, 1.0);
         assert_eq!(l.clips.len(), 1);
         assert_eq!(l.games.len(), 1);
         assert_eq!(l.unreviewed, 0);
@@ -201,19 +238,38 @@ mod tests {
     }
 
     #[test]
+    fn pending_clips_show_until_the_real_one_exists() {
+        let d = tempfile::tempdir().unwrap();
+        write_clip(d.path(), &meta("a", "1", 10, Review::Unreviewed), 4);
+        let p = |id: &str| PendingClip {
+            id: id.into(),
+            game_id: "a".into(),
+            ..Default::default()
+        };
+        let status = Status {
+            pending: vec![p("1"), p("2")],
+            ..Default::default()
+        };
+        let l = listing(d.path(), d.path(), Some(status), &HashSet::new(), 1.0);
+        let ids: Vec<_> = l.pending.iter().map(|p| p.clip.id.as_str()).collect();
+        assert_eq!(ids, ["2"]);
+        assert!(pending_thumbnail("../x").is_none() && pending_thumbnail("").is_none());
+    }
+
+    #[test]
     fn keep_and_rename_update_sidecar() {
         let d = tempfile::tempdir().unwrap();
         write_clip(d.path(), &meta("a", "1", 10, Review::Unreviewed), 4);
-        let clip = find(d.path(), "a", "1").unwrap();
+        let clip = find(d.path(), d.path(), "a", "1").unwrap();
         let before = mark_kept(&clip).unwrap();
         assert_eq!(before.review, Review::Unreviewed);
         set_title(&clip, "  Ace on B \u{7} ").unwrap();
-        let again = find(d.path(), "a", "1").unwrap();
+        let again = find(d.path(), d.path(), "a", "1").unwrap();
         assert_eq!(again.meta.review, Review::Kept);
         assert_eq!(again.meta.title.as_deref(), Some("Ace on B"));
         // Second keep reports it was already kept, so no double feedback.
         assert_eq!(mark_kept(&again).unwrap().review, Review::Kept);
         set_title(&again, "   ").unwrap();
-        assert_eq!(find(d.path(), "a", "1").unwrap().meta.title, None);
+        assert_eq!(find(d.path(), d.path(), "a", "1").unwrap().meta.title, None);
     }
 }

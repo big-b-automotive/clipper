@@ -89,6 +89,7 @@ mod tests {
         Clip {
             meta: meta("g", id, 1, Review::Unreviewed),
             dir: PathBuf::new(),
+            meta_dir: PathBuf::new(),
             bytes: 1,
         }
     }

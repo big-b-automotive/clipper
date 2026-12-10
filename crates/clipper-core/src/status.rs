@@ -11,4 +11,19 @@ pub struct Status {
     /// Human-readable problem, such as a missing FFmpeg or microphone.
     pub problem: Option<String>,
     pub phrases_active: bool,
+    /// A detected game that is still running but not focused, so not recorded right now.
+    pub background: Option<String>,
+    /// Clips that were triggered but are not files yet.
+    pub pending: Vec<PendingClip>,
+}
+
+/// Shares its `id` with the clip it turns into.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PendingClip {
+    pub id: String,
+    pub game_id: String,
+    pub game_name: String,
+    pub created_unix: u64,
+    /// False while the tail is still being recorded.
+    pub saving: bool,
 }

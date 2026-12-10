@@ -13,7 +13,7 @@ Requires Windows 11, the toolchain in `rust-toolchain.toml`, MSVC build tools, a
     cargo build --release
     target\release\clipper-recorder.exe
 
-Default hotkeys: **Ctrl+Shift+F10** saves the last 30 seconds. **Ctrl+Shift+F9** marks a good moment (developer mode only).
+Default hotkeys: **Ctrl+Shift+F10** saves the last 30 seconds and the next 8. **Ctrl+Shift+F9** marks a good moment (developer mode only).
 
 ## Documentation
 - [Product](docs/PRODUCT.md): goals, behavior, and limits

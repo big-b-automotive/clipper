@@ -9,7 +9,9 @@ use windows::{
         Graphics::Gdi::{
             GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
         },
-        Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
+        Storage::FileSystem::{
+            GetDiskFreeSpaceExW, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+        },
         System::{
             Diagnostics::ToolHelp::{
                 CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW,
@@ -34,6 +36,16 @@ pub fn hwnd(h: isize) -> HWND {
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Free bytes on the drive holding `path`, which need not exist yet. `None` if unknown.
+pub fn free_bytes(path: &std::path::Path) -> Option<u64> {
+    let dir = path.ancestors().find(|p| p.is_dir())?;
+    let w = wide(&dir.to_string_lossy());
+    let mut free = 0u64;
+    // SAFETY: `w` is null-terminated and `free` outlives the call.
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), Some(&mut free), None, None) }.ok()?;
+    Some(free)
 }
 
 pub fn foreground() -> Option<isize> {

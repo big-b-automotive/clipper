@@ -407,7 +407,7 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             if let Some(req) = req
                 && let Some((work, scale)) = winutil::work_area_and_scale(req.hwnd)
             {
-                toast::show(&req.game, work, scale);
+                toast::show(req.kind, &req.game, work, scale);
             }
             LRESULT(0)
         }

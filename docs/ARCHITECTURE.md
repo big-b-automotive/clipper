@@ -26,10 +26,10 @@ Root is `CLIPPER_HOME` if set (both trees under it), otherwise as below.
 | `%APPDATA%\Clipper\devlogs\*.jsonl` | recorder | developer logs |
 | `%APPDATA%\Clipper\models\kws\` | user | keyword model |
 | `%USERPROFILE%\Videos\Clipper\<game>\<id>.mp4` | recorder | clip |
-| `...\<id>.json` | recorder creates, app updates | `ClipMeta` |
-| `...\<id>.jpg` | recorder | thumbnail |
+| `%APPDATA%\Clipper\clips\<game_id>\<id>.json` | recorder creates, app updates | `ClipMeta` |
+| `%APPDATA%\Clipper\pending\<id>.jpg` | recorder | preview of a clip still being saved |
 
-The JSON sidecar is written last, so its presence means the clip is complete.
+The metadata is written after the mp4, so its presence means the clip is complete. The thumbnail is the mp4's cover image. `library::tidy` drops metadata whose video is gone and moves files left by older versions. Clips still being recorded or saved are listed in `status.json` under the id the finished clip will have.
 
 ## Clock
 All timestamps are `i64` microseconds from `clipper_core::clock::now_us()`, shared by every module in the recorder.

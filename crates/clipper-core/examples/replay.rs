@@ -76,7 +76,7 @@ fn main() -> anyhow::Result<()> {
 
 fn collect(actions: Vec<Action>, totals: &mut Totals) {
     for a in actions {
-        if let Action::Save(c) = a {
+        if let Action::Save(c) | Action::SaveManual(c) = a {
             totals.clips.push(c);
         }
     }

@@ -14,6 +14,7 @@ pub struct StatusDto {
     pub paused: bool,
     pub problem: Option<String>,
     pub phrases_active: bool,
+    pub background: Option<String>,
 }
 
 pub fn dto(status: Option<Status>, now_unix: u64) -> StatusDto {
@@ -25,6 +26,7 @@ pub fn dto(status: Option<Status>, now_unix: u64) -> StatusDto {
             paused: s.paused,
             problem: s.problem,
             phrases_active: s.phrases_active,
+            background: s.background,
         },
         _ => StatusDto {
             running: false,
@@ -32,6 +34,7 @@ pub fn dto(status: Option<Status>, now_unix: u64) -> StatusDto {
             paused: false,
             problem: None,
             phrases_active: false,
+            background: None,
         },
     }
 }
@@ -40,6 +43,12 @@ pub fn now_unix() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// The raw status, if the recorder is alive.
+pub fn live() -> Option<Status> {
+    paths::read_json(&paths::status_file())
+        .filter(|s: &Status| now_unix().saturating_sub(s.updated_unix) <= STALE_S)
 }
 
 pub fn current() -> StatusDto {

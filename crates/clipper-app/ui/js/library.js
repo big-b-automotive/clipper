@@ -1,4 +1,4 @@
-import { store, visibleClips } from './store.js';
+import { store, visibleClips, visiblePending } from './store.js';
 import {
   h, icon, clear, duration, clockTime, dayLabel, REASONS, clipTitle, thumbUrl, videoUrl, bytes,
   hotkeyLabel, keyOf, append,
@@ -72,9 +72,29 @@ export function createLibrary({ openClip, goSettings }) {
       more > 0 ? h('span', { class: 'chip more', text: `+${more}` }) : null);
   }
 
+  /** The film icon sits behind the image, so it shows when there is no image. */
+  function picture(src) {
+    return [
+      h('div', { class: 'thumb-empty' }, icon('film', 28)),
+      src ? h('img', { src, alt: '', loading: 'lazy', draggable: 'false', onerror: (e) => e.target.remove() }) : null,
+    ];
+  }
+
+  /** A clip that has been triggered but is not a file yet. */
+  function pendingCard(c) {
+    const text = c.saving ? 'Saving…' : 'Still recording…';
+    return h('div', { class: 'card pending', role: 'status', 'data-key': keyOf(c) },
+      // The query keeps this frame apart from the finished clip's picture in the cache.
+      h('div', { class: 'thumb' }, picture(c.has_thumb ? `${thumbUrl(c)}?pending` : null)),
+      h('div', { class: 'card-meta' },
+        h('div', { class: 'card-title', text: clipTitle(c) }),
+        h('div', { class: 'card-sub' }, h('span', { class: 'busy' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), text))));
+  }
+
   function card(c) {
+    if (c.pending) return pendingCard(c);
     const thumb = h('div', { class: 'thumb' },
-      c.has_thumb ? h('img', { src: thumbUrl(c), alt: '', loading: 'lazy', draggable: 'false' }) : h('div', { class: 'thumb-empty' }, icon('film', 28)),
+      picture(thumbUrl(c)),
       h('span', { class: 'dur', text: duration(c.duration_s) }),
       c.review === 'unreviewed'
         ? h('span', { class: 'new', title: 'Not reviewed yet' }, h('span', { class: 'sr-only', text: 'Not reviewed. ' }))
@@ -152,7 +172,8 @@ export function createLibrary({ openClip, goSettings }) {
   function render() {
     stopPreview();
     renderFilters();
-    const clips = visibleClips();
+    const clips = [...visiblePending().map((c) => ({ ...c, pending: true })), ...visibleClips()]
+      .sort((a, b) => b.created_unix - a.created_unix);
     const scroll = body.scrollTop;
     clear(body);
     if (!store.loaded) return;

@@ -3,10 +3,10 @@
 
 use crate::{
     detect::{self, Lists},
-    saver::{SaveJob, Saver, TRACK_ORDER, audio_window},
+    saver::{self, SaveJob, Saver, TRACK_ORDER, audio_window},
     shared::{
-        Event, Hotkeys, IconState, Shared, ToastReq, TrayInfo, WM_HOTKEYS_CHANGED, WM_SHOW_TOAST,
-        WM_TRAY_UPDATE, WM_WORKER_DONE,
+        Event, Hotkeys, IconState, Shared, ToastKind, ToastReq, TrayInfo, WM_HOTKEYS_CHANGED,
+        WM_SHOW_TOAST, WM_TRAY_UPDATE, WM_WORKER_DONE,
     },
     sound, winutil,
 };
@@ -18,7 +18,7 @@ use clipper_core::{
     devlog::{DevLog, Entry},
     learning::Learned,
     library, paths,
-    status::Status,
+    status::{PendingClip, Status},
     types::{AudioFeat, ClipRequest, FeatureFrame, PhraseRole, Track, VideoFeat},
 };
 use clipper_video::{VideoConfig, VideoRecorder};
@@ -39,6 +39,8 @@ const TICK: Duration = Duration::from_millis(250);
 const POLL: Duration = Duration::from_secs(1);
 const STATUS_EVERY: Duration = Duration::from_secs(2);
 const CLEANUP_EVERY: Duration = Duration::from_secs(3600);
+/// Below this, warn: a long clip needs several hundred MB of scratch space while it is saved.
+const MIN_FREE: u64 = 1 << 30;
 const VIDEO_BITRATE: u32 = 15_000_000;
 const SILENT: AudioFeat = AudioFeat {
     rms_db: -100.0,
@@ -52,6 +54,8 @@ pub struct Opts {
     pub record_hwnd: Option<isize>,
     pub test_save_after: Option<Duration>,
     pub exit_after: Option<Duration>,
+    /// Overrides `MIN_FREE`.
+    pub min_free: Option<u64>,
 }
 
 pub fn hotkeys_for(cfg: &Config) -> Hotkeys {
@@ -139,6 +143,8 @@ struct Session {
     rec: Option<Rec>,
     /// Saves whose video is already snapshotted but whose audio waits for the mixer to catch up.
     deferred: Vec<Deferred>,
+    /// The clip that was announced but is not cut yet.
+    upcoming: Option<PendingClip>,
 }
 
 struct Deferred {
@@ -157,6 +163,10 @@ struct Ctx {
     learned: Learned,
     saver: Saver,
     save_problem: Option<String>,
+    /// Clips on their way to disk.
+    saving: Vec<PendingClip>,
+    /// Write the status file now rather than at the next interval.
+    status_dirty: bool,
     own_pid: u32,
 }
 
@@ -184,6 +194,7 @@ impl Session {
     fn notify(&self, ctx: &Ctx) {
         if ctx.cfg.toast {
             *ctx.shared.toast.lock() = Some(ToastReq {
+                kind: ToastKind::Saved,
                 game: self.name.clone(),
                 hwnd: self.hwnd,
             });
@@ -272,6 +283,8 @@ impl Session {
         self.handle_actions(ctx, actions, false, false);
         // Privacy teardown must not wait for the mixer: take the audio that exists now.
         self.flush_deferred(ctx, true);
+        self.upcoming = None;
+        ctx.status_dirty = true;
         // Dropping the recorders is what actually stops screen and microphone capture.
         self.rec = None;
         tracing::info!("paused {}", self.name);
@@ -287,6 +300,7 @@ impl Session {
                 Action::Detected { .. } => {
                     if manual || ctx.cfg.auto_clip {
                         self.notify(ctx);
+                        self.announce(ctx);
                     }
                 }
                 Action::Save(req) => {
@@ -294,7 +308,13 @@ impl Session {
                         self.save(ctx, req, defer);
                     }
                 }
+                Action::SaveManual(req) => self.save(ctx, req, defer),
             }
+        }
+        // The moment came to nothing, for example because it was too short.
+        if self.upcoming.is_some() && !self.rec.as_ref().is_some_and(|r| r.detector.has_pending()) {
+            self.upcoming = None;
+            ctx.status_dirty = true;
         }
         if let (Some(us), Some(rec)) = (retention, self.rec.as_mut()) {
             rec.retention = us;
@@ -307,7 +327,51 @@ impl Session {
         }
     }
 
+    fn new_clip(&self) -> PendingClip {
+        PendingClip {
+            id: saver::unique_id(&paths::clips_dir().join(&self.id)),
+            game_id: self.id.clone(),
+            game_name: self.name.clone(),
+            created_unix: unix_now(),
+            saving: false,
+        }
+    }
+
+    /// Lets the library show the clip right away, with the frame on screen as its picture.
+    fn announce(&mut self, ctx: &mut Ctx) {
+        if self.upcoming.is_some() {
+            return;
+        }
+        let clip = self.new_clip();
+        let t = now_us();
+        let frame = self
+            .rec
+            .as_ref()
+            .and_then(|r| r.video.as_ref())
+            .and_then(|v| v.snapshot(t - 1, t).ok())
+            .and_then(|c| c.into_iter().find(|c| c.key));
+        if let Some(frame) = frame {
+            let out = pending_thumbnail(&clip.id);
+            // Best effort: without it the library shows a placeholder.
+            let _ = std::thread::Builder::new()
+                .name("clipper-preview".into())
+                .spawn(move || {
+                    let _ = std::fs::create_dir_all(paths::pending_dir());
+                    if let Some(ffmpeg) = find_ffmpeg()
+                        && let Err(e) = saver::frame_jpeg(&ffmpeg, &frame, &out)
+                    {
+                        tracing::warn!("preview failed: {e:#}");
+                    }
+                });
+        }
+        self.upcoming = Some(clip);
+        ctx.status_dirty = true;
+    }
+
     fn save(&mut self, ctx: &mut Ctx, req: ClipRequest, defer: bool) {
+        let mut clip = self.upcoming.take().unwrap_or_else(|| self.new_clip());
+        clip.saving = true;
+        ctx.status_dirty = true;
         let Some(rec) = self.rec.as_mut() else { return };
         if let Some(l) = rec.devlog.as_mut() {
             l.write(&Entry::Clip(req.clone()));
@@ -333,6 +397,8 @@ impl Session {
         // audio must cover exactly the same span to stay in sync.
         let (a0, a1) = audio_window(chunks[0].t, chunks.len());
         let job = SaveJob {
+            id: clip.id.clone(),
+            created_unix: clip.created_unix,
             game_id: self.id.clone(),
             game_name: self.name.clone(),
             req,
@@ -341,6 +407,7 @@ impl Session {
         };
         // Counted now so a session that ends meanwhile still waits for this clip.
         self.submitted += 1;
+        ctx.saving.push(clip);
         self.deferred.push(Deferred {
             due: Instant::now() + AUDIO_SETTLE,
             job,
@@ -367,7 +434,9 @@ impl Session {
                     }
                 }
             }
+            let id = d.job.id.clone();
             if !ctx.saver.submit(d.job) {
+                ctx.saving.retain(|c| c.id != id);
                 self.submitted = self.submitted.saturating_sub(1);
             }
         }
@@ -383,10 +452,17 @@ impl Session {
         if rec.video.as_ref().is_some_and(|v| v.failed().is_some()) {
             let err = rec.video.as_ref().and_then(|v| v.failed());
             tracing::warn!("video failed: {err:?}");
+            // The buffer dies with this recorder, so cut anything announced while it exists.
+            // This is how a clip survives its game closing.
+            let actions = rec.detector.flush(now_us());
+            self.handle_actions(ctx, actions, false, false);
+            self.flush_deferred(ctx, true);
+            let Some(rec) = self.rec.as_mut() else { return };
             rec.video = None;
             rec.video_err = err;
             rec.video_retry.fail(rec.video_started.elapsed());
         }
+        let Some(rec) = self.rec.as_mut() else { return };
         if rec.video.is_none() && rec.video_retry.due() {
             // The game may have recreated its window.
             if let Some(fg) = winutil::foreground()
@@ -471,6 +547,10 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+fn pending_thumbnail(id: &str) -> PathBuf {
+    paths::pending_dir().join(format!("{id}.jpg"))
+}
+
 /// Scan, plan and remove on a short-lived low-priority thread, one at a time.
 fn spawn_cleanup(cfg: Config) {
     static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -480,7 +560,16 @@ fn spawn_cleanup(cfg: Config) {
     let spawned = std::thread::Builder::new()
         .name("clipper-cleanup".into())
         .spawn(move || {
-            let clips = library::scan(&paths::clips_dir());
+            let (root, meta) = (paths::clips_dir(), paths::meta_dir());
+            library::tidy(&root, &meta);
+            let clips = library::scan(&root, &meta);
+            if let Some(ffmpeg) = find_ffmpeg() {
+                for c in &clips {
+                    if let Err(e) = saver::embed_legacy_thumbnail(&ffmpeg, c) {
+                        tracing::warn!("could not embed the thumbnail of {}: {e:#}", c.meta.id);
+                    }
+                }
+            }
             for c in library::plan_cleanup(&clips, &cfg, unix_now()) {
                 match library::remove(&c) {
                     Ok(()) => tracing::info!("cleanup removed {}", c.meta.id),
@@ -536,8 +625,8 @@ struct Worker {
 pub fn run(shared: Arc<Shared>, rx: Receiver<Event>, opts: Opts) {
     let cfg = Config::load();
     let tx = shared.tx.clone();
-    let saver = Saver::start(find_ffmpeg, move |game, r| {
-        let _ = tx.send(Event::SaveDone(game, r));
+    let saver = Saver::start(find_ffmpeg, move |game, id, r| {
+        let _ = tx.send(Event::SaveDone(game, id, r));
     });
     let saver = match saver {
         Ok(s) => s,
@@ -555,6 +644,8 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>, opts: Opts) {
             cfg,
             saver,
             save_problem: None,
+            saving: Vec::new(),
+            status_dirty: false,
             own_pid: std::process::id(),
         },
         rx,
@@ -574,6 +665,8 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>, opts: Opts) {
         last_ffmpeg_check: now,
         modules: HashMap::new(),
     };
+    // Previews of clips that were being saved when the last run died.
+    let _ = std::fs::remove_dir_all(paths::pending_dir());
     spawn_cleanup(w.ctx.cfg.clone());
     w.main_loop();
     w.shutdown();
@@ -658,7 +751,9 @@ impl Worker {
                 }
                 self.last_status = None;
             }
-            Event::SaveDone(game, r) => {
+            Event::SaveDone(game, id, r) => {
+                self.ctx.saving.retain(|c| c.id != id);
+                let _ = std::fs::remove_file(pending_thumbnail(&id));
                 let found = self
                     .sessions
                     .iter_mut()
@@ -733,6 +828,9 @@ impl Worker {
             self.hotkeys_on = rec;
             self.ctx.shared.hotkeys_active.store(rec, Ordering::SeqCst);
             self.ctx.shared.post(WM_HOTKEYS_CHANGED);
+        }
+        if std::mem::take(&mut self.ctx.status_dirty) {
+            self.last_status = None;
         }
         if self
             .last_status
@@ -813,6 +911,7 @@ impl Worker {
             ended: false,
             rec: None,
             deferred: Vec::new(),
+            upcoming: None,
         })
     }
 
@@ -841,7 +940,17 @@ impl Worker {
             && let Some(h) = fg
             && let Some(s) = self.detect(h)
         {
+            if let Some(free) = self.low_disk() {
+                tracing::warn!("low disk space: {free} bytes");
+                *self.ctx.shared.toast.lock() = Some(ToastReq {
+                    kind: ToastKind::LowDisk(free),
+                    game: s.name.clone(),
+                    hwnd: s.hwnd,
+                });
+                self.ctx.shared.post(WM_SHOW_TOAST);
+            }
             self.sessions.push(s);
+            self.ctx.status_dirty = true;
             focused = Some(self.sessions.len() - 1);
         }
         for (i, s) in self.sessions.iter_mut().enumerate() {
@@ -919,6 +1028,17 @@ impl Worker {
         self.last_status = None;
     }
 
+    /// Free bytes, when there are too few to save clips safely.
+    fn low_disk(&self) -> Option<u64> {
+        let min = self.opts.min_free.unwrap_or(MIN_FREE);
+        // Clips are assembled in the temp folder, which may be on another drive.
+        [paths::clips_dir(), paths::spill_dir()]
+            .iter()
+            .filter_map(|p| winutil::free_bytes(p))
+            .min()
+            .filter(|&b| b < min)
+    }
+
     fn problems(&self) -> Option<String> {
         let mut p: Vec<String> = Vec::new();
         if !self.ffmpeg_ok {
@@ -929,6 +1049,9 @@ impl Worker {
         }
         if let Some(s) = &self.ctx.save_problem {
             p.push(s.clone());
+        }
+        if self.sessions.iter().any(|s| !s.ended) && self.low_disk().is_some() {
+            p.push("Not enough disk space to save clips".into());
         }
         for r in self.sessions.iter().filter_map(|s| s.rec.as_ref()) {
             if r.video.is_none()
@@ -947,7 +1070,20 @@ impl Worker {
 
     fn write_outputs(&mut self) {
         let active = self.sessions.iter().find(|s| s.rec.is_some());
+        let background = match active {
+            Some(_) => None,
+            None => self.sessions.iter().rfind(|s| !s.ended),
+        }
+        .map(|s| s.name.clone());
+        let pending = self
+            .sessions
+            .iter()
+            .filter_map(|s| s.upcoming.clone())
+            .chain(self.ctx.saving.iter().cloned())
+            .collect();
         let status = Status {
+            background,
+            pending,
             updated_unix: unix_now(),
             recording: active.map(|s| s.name.clone()),
             paused: self.user_paused,
@@ -963,6 +1099,13 @@ impl Worker {
         let (tip, icon) = match (&status.recording, self.user_paused) {
             (_, true) => ("Clipper - paused".to_string(), IconState::Paused),
             (Some(g), _) => (format!("Clipper - recording {g}"), IconState::Recording),
+            _ if status.background.is_some() => (
+                format!(
+                    "Clipper - {} is in the background",
+                    status.background.as_deref().unwrap_or_default()
+                ),
+                IconState::Idle,
+            ),
             _ => ("Clipper - waiting for a game".to_string(), IconState::Idle),
         };
         if self.last_tray.as_ref() != Some(&(tip.clone(), icon)) {

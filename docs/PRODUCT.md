@@ -11,9 +11,9 @@
 Breaking the Lightweight budget is a bug.
 
 ## Behavior
-- **Records only while a game is focused.** Focusing any other app pauses capture and all audio, including the mic, so nothing private enters the buffer.
+- **Records only while a game is focused.** Focusing any other app pauses capture and all audio, including the mic, so nothing private enters the buffer. The game stays detected and shows as "in the background".
 - **Auto-clips** run 15-45 seconds, or longer when a heads-up phrase extends the start. Nearby moments merge.
-- **Save hotkey** (Ctrl+Shift+F10) saves the last 30 seconds.
+- **Save hotkey** (Ctrl+Shift+F10) saves the last 30 seconds plus the next 8, so the moment is not cut off. Saying "clip that" does the same. If the game closes or loses focus first, the clip is saved with what there is.
 - **On a clip:** a small toast and a subtle sound. Neither may appear in a recording. We never inject into games (anti-cheat risk), so the toast may not show over exclusive fullscreen.
 - **Review:** when a game closes after producing clips, the app opens to them.
 - **In the app:** play, keep, delete, trim, mute tracks, copy a file under Discord's 10 MB limit.

@@ -1,9 +1,9 @@
-//! The "Clip saved" toast: a small layered window drawn with Direct2D/DirectWrite into a
+//! The toast ("Clip saved", or a low disk warning): a small layered window drawn with Direct2D/DirectWrite into a
 //! premultiplied-alpha DIB, so edges and text are antialiased and the card can fade.
 //! It never takes focus or clicks, is hidden from alt-tab, and is excluded from screen capture
 //! so it cannot appear in a recording.
 
-use crate::detect::Rect;
+use crate::{detect::Rect, shared::ToastKind};
 use anyhow::{Context, anyhow};
 use std::{cell::RefCell, ffi::c_void, time::Instant};
 use windows::{
@@ -55,7 +55,9 @@ const CARD_H: f32 = 80.0;
 const MARGIN: f32 = 18.0;
 const EDGE: f32 = 24.0;
 
-const TOTAL_MS: f32 = 2500.0;
+const SAVED_MS: f32 = 2500.0;
+/// A warning has to be read, not just noticed.
+const WARN_MS: f32 = 7000.0;
 const FADE_IN_MS: f32 = 240.0;
 const FADE_OUT_MS: f32 = 320.0;
 const SLIDE_DIP: f32 = 14.0;
@@ -197,7 +199,26 @@ fn text_format(
     }
 }
 
+/// Title and subtitle.
+pub fn words(kind: ToastKind) -> (&'static str, String) {
+    match kind {
+        ToastKind::Saved => ("Clip saved", "Nice. Clipped.".into()),
+        ToastKind::LowDisk(b) => (
+            "Not enough disk space",
+            if b < 1 << 30 {
+                format!("Only {} MB is free. Make some room.", b >> 20)
+            } else {
+                format!(
+                    "Only {:.1} GB is free. Make some room.",
+                    b as f64 / f64::from(1 << 30)
+                )
+            },
+        ),
+    }
+}
+
 pub struct Text<'a> {
+    pub warn: bool,
     pub title: &'a str,
     pub sub: &'a str,
     pub game: &'a str,
@@ -279,13 +300,14 @@ pub fn render(scale: f32, text: &Text) -> anyhow::Result<Card> {
             radiusX: 25.0,
             radiusY: 25.0,
         };
-        rt.FillEllipse(&ring, &brush(0x7c5cff, 0.16)?);
+        let accent = if text.warn { 0xc98a1b } else { 0x7c5cff };
+        rt.FillEllipse(&ring, &brush(accent, 0.16)?);
         let disc = D2D1_ELLIPSE {
             point: Vector2 { X: cx, Y: cy },
             radiusX: 21.0,
             radiusY: 21.0,
         };
-        rt.FillEllipse(&disc, &brush(0x7c5cff, 1.0)?);
+        rt.FillEllipse(&disc, &brush(accent, 1.0)?);
         let style = g.d2d.CreateStrokeStyle(
             &D2D1_STROKE_STYLE_PROPERTIES {
                 startCap: D2D1_CAP_STYLE_ROUND,
@@ -302,8 +324,13 @@ pub fn render(scale: f32, text: &Text) -> anyhow::Result<Card> {
             X: cx + x,
             Y: cy + y,
         };
-        rt.DrawLine(p(-7.5, 0.5), p(-2.5, 5.5), &white, 3.0, &style);
-        rt.DrawLine(p(-2.5, 5.5), p(7.5, -5.0), &white, 3.0, &style);
+        if text.warn {
+            rt.DrawLine(p(0.0, -8.0), p(0.0, 1.5), &white, 3.0, &style);
+            rt.DrawLine(p(0.0, 7.5), p(0.0, 7.6), &white, 3.6, &style);
+        } else {
+            rt.DrawLine(p(-7.5, 0.5), p(-2.5, 5.5), &white, 3.0, &style);
+            rt.DrawLine(p(-2.5, 5.5), p(7.5, -5.0), &white, 3.0, &style);
+        }
 
         let tx = cx + 21.0 + 16.0;
         let title = text_format(
@@ -357,13 +384,19 @@ pub fn render(scale: f32, text: &Text) -> anyhow::Result<Card> {
 }
 
 /// Writes the card over a gradient as a 32-bit BMP, for visual checks without capturing the screen.
-pub fn write_preview_bmp(path: &std::path::Path, scale: f32) -> anyhow::Result<()> {
+pub fn write_preview_bmp(
+    path: &std::path::Path,
+    scale: f32,
+    kind: ToastKind,
+) -> anyhow::Result<()> {
+    let (title, sub) = words(kind);
     let card = render(
         scale,
         &Text {
-            title: "Clip saved",
-            sub: "Nice. Clipped.",
+            title,
+            sub: &sub,
             game: "Hades II",
+            warn: kind != ToastKind::Saved,
         },
     )?;
     let (w, h) = (card.w as usize, card.h as usize);
@@ -401,7 +434,8 @@ pub fn write_preview_bmp(path: &std::path::Path, scale: f32) -> anyhow::Result<(
 
 struct State {
     hwnd: HWND,
-    card: Option<(String, i32, Card)>,
+    card: Option<((ToastKind, String, i32), Card)>,
+    total_ms: f32,
     started: Instant,
     pos: (i32, i32),
     slide_px: f32,
@@ -460,6 +494,7 @@ pub fn create(capturable: bool) -> anyhow::Result<()> {
             *s.borrow_mut() = Some(State {
                 hwnd: h,
                 card: None,
+                total_ms: SAVED_MS,
                 started: Instant::now(),
                 pos: (0, 0),
                 slide_px: 0.0,
@@ -470,27 +505,30 @@ pub fn create(capturable: bool) -> anyhow::Result<()> {
 }
 
 /// Shows the toast bottom-right of `work` (the game's monitor work area).
-pub fn show(game: &str, work: Rect, scale: f32) {
+pub fn show(kind: ToastKind, game: &str, work: Rect, scale: f32) {
     let r = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let st = s.as_mut().ok_or_else(|| anyhow!("toast not created"))?;
-        let key = (game.to_string(), (scale * 100.0) as i32);
-        if st
-            .card
-            .as_ref()
-            .is_none_or(|(g, sc, _)| (g, *sc) != (&key.0, key.1))
-        {
+        let key = (kind, game.to_string(), (scale * 100.0) as i32);
+        st.total_ms = if kind == ToastKind::Saved {
+            SAVED_MS
+        } else {
+            WARN_MS
+        };
+        if st.card.as_ref().is_none_or(|(k, _)| *k != key) {
+            let (title, sub) = words(kind);
             let card = render(
                 scale,
                 &Text {
-                    title: "Clip saved",
-                    sub: "Nice. Clipped.",
+                    title,
+                    sub: &sub,
                     game,
+                    warn: kind != ToastKind::Saved,
                 },
             )?;
-            st.card = Some((key.0, key.1, card));
+            st.card = Some((key, card));
         }
-        let card = &st.card.as_ref().ok_or_else(|| anyhow!("no card"))?.2;
+        let card = &st.card.as_ref().ok_or_else(|| anyhow!("no card"))?.1;
         // The window includes the shadow margin, so the card itself sits EDGE from the corner.
         let x = work.right - card.w + ((MARGIN - EDGE) * scale) as i32;
         let y = work.bottom - card.h + ((MARGIN - EDGE) * scale) as i32;
@@ -524,12 +562,12 @@ fn ease_out(t: f32) -> f32 {
 }
 
 /// (alpha 0-1, vertical offset as a fraction of the slide distance) at `ms` into the toast.
-pub fn animation(ms: f32) -> (f32, f32) {
+pub fn animation(ms: f32, total: f32) -> (f32, f32) {
     if ms < FADE_IN_MS {
         let e = ease_out(ms / FADE_IN_MS);
         (e, 1.0 - e)
-    } else if ms > TOTAL_MS - FADE_OUT_MS {
-        let e = ((ms - (TOTAL_MS - FADE_OUT_MS)) / FADE_OUT_MS).clamp(0.0, 1.0);
+    } else if ms > total - FADE_OUT_MS {
+        let e = ((ms - (total - FADE_OUT_MS)) / FADE_OUT_MS).clamp(0.0, 1.0);
         // Drifts down slightly while fading, mirroring the entrance.
         (1.0 - e, -0.35 * e)
     } else {
@@ -544,13 +582,13 @@ fn tick() {
         let ms = st.started.elapsed().as_secs_f32() * 1000.0;
         // SAFETY: valid window and DC owned by this thread.
         unsafe {
-            if ms >= TOTAL_MS {
+            if ms >= st.total_ms {
                 let _ = KillTimer(Some(st.hwnd), TIMER_ID);
                 let _ = ShowWindow(st.hwnd, SW_HIDE);
                 return;
             }
-            let Some((_, _, card)) = &st.card else { return };
-            let (alpha, off) = animation(ms);
+            let Some((_, card)) = &st.card else { return };
+            let (alpha, off) = animation(ms, st.total_ms);
             let pt = POINT {
                 x: st.pos.0,
                 y: st.pos.1 + (off * st.slide_px) as i32,
@@ -587,10 +625,10 @@ mod tests {
 
     #[test]
     fn animation_fades_in_and_out() {
-        assert!(animation(0.0).0 < 0.01);
-        assert!((animation(1000.0).0 - 1.0).abs() < 1e-6);
-        assert!(animation(TOTAL_MS - 1.0).0 < 0.05);
-        let (a, off) = animation(100.0);
+        assert!(animation(0.0, SAVED_MS).0 < 0.01);
+        assert!((animation(1000.0, SAVED_MS).0 - 1.0).abs() < 1e-6);
+        assert!(animation(SAVED_MS - 1.0, SAVED_MS).0 < 0.05);
+        let (a, off) = animation(100.0, SAVED_MS);
         assert!(a > 0.0 && a < 1.0 && off > 0.0);
     }
 
@@ -602,6 +640,7 @@ mod tests {
                 title: "Clip saved",
                 sub: "Nice. Clipped.",
                 game: "Test",
+                warn: false,
             },
         )
         .expect("render");

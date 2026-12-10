@@ -52,6 +52,9 @@ const ICONS = {
   chat: { d: 'M4.5 5.5h15v10.5h-7L8 19.5V16H4.5z' },
   game: { d: 'M7.5 8h9a4.5 4.5 0 014.4 5.4l-.6 2.8a2.2 2.2 0 01-3.7 1.1L14.5 15h-5l-2.1 2.3a2.2 2.2 0 01-3.7-1.1l-.6-2.8A4.5 4.5 0 017.5 8zM8.5 10.5v3M7 12h3' },
   x: { d: 'M6 6l12 12M18 6L6 18' },
+  winMin: { d: 'M5 12h14' },
+  winMax: { d: 'M5.5 5.5h13v13h-13z' },
+  winRestore: { d: 'M5 8.5h10.5V19H5zM8.5 8.5V5H19v10.5h-3.5' },
   plus: { d: 'M12 5v14M5 12h14' },
   undo: { d: 'M9 7L4 12l5 5M5 12h9.5a4.5 4.5 0 010 9H12' },
   alert: { d: 'M12 4.5l9 15.5H3zM12 10v4M12 17h.01' },
@@ -76,7 +79,7 @@ export function icon(name, size = 18) {
   } else {
     p.setAttribute('fill', 'none');
     p.setAttribute('stroke', 'currentColor');
-    p.setAttribute('stroke-width', '1.8');
+    p.setAttribute('stroke-width', name.startsWith('win') ? '1.4' : '1.8');
     p.setAttribute('stroke-linecap', 'round');
     p.setAttribute('stroke-linejoin', 'round');
   }

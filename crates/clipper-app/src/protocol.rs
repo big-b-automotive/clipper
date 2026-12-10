@@ -1,7 +1,7 @@
 //! The `clip://` scheme (served as http://clip.localhost on Windows): thumbnails and video
 //! with HTTP Range support, so the `<video>` element can seek without loading the file.
 
-use clipper_core::library::Clip;
+use clipper_core::library::{self, Clip};
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
@@ -87,24 +87,39 @@ fn empty(status: StatusCode) -> Response<Vec<u8>> {
         .unwrap_or_default()
 }
 
-pub fn serve(clip: &Clip, kind: Kind, range: Option<&str>) -> Response<Vec<u8>> {
-    let (path, mime) = match kind {
-        Kind::Video => (clip.video(), "video/mp4"),
-        Kind::Thumb => (clip.thumbnail(), "image/jpeg"),
+fn jpeg(body: Option<Vec<u8>>) -> Response<Vec<u8>> {
+    let Some(body) = body else {
+        return empty(StatusCode::NOT_FOUND);
     };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "image/jpeg")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::CACHE_CONTROL, "private, max-age=300")
+        .body(body)
+        .unwrap_or_default()
+}
+
+/// The preview frame of a clip that is still being saved.
+pub fn serve_pending(id: &str) -> Response<Vec<u8>> {
+    jpeg(crate::clips::pending_thumbnail(id).and_then(|p| std::fs::read(p).ok()))
+}
+
+pub fn serve(clip: &Clip, kind: Kind, range: Option<&str>) -> Response<Vec<u8>> {
+    if kind == Kind::Thumb {
+        return jpeg(
+            library::cover(&clip.video()).or_else(|| std::fs::read(clip.legacy_thumbnail()).ok()),
+        );
+    }
+    let path = clip.video();
     let Ok(mut file) = File::open(&path) else {
         return empty(StatusCode::NOT_FOUND);
     };
     let Ok(len) = file.metadata().map(|m| m.len()) else {
         return empty(StatusCode::NOT_FOUND);
     };
-    let sel = if kind == Kind::Video {
-        parse_range(range, len)
-    } else {
-        RangeSel::Full
-    };
+    let sel = parse_range(range, len);
     let (start, end, status) = match sel {
-        RangeSel::Full if len > MAX_CHUNK && kind == Kind::Video => (0, len - 1, StatusCode::OK),
         RangeSel::Full => (0, len.saturating_sub(1), StatusCode::OK),
         RangeSel::Part(s, e) => (s, e, StatusCode::PARTIAL_CONTENT),
         RangeSel::Unsatisfiable => {
@@ -124,15 +139,12 @@ pub fn serve(clip: &Clip, kind: Kind, range: Option<&str>) -> Response<Vec<u8>> 
     }
     let mut b = Response::builder()
         .status(status)
-        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_TYPE, "video/mp4")
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::CONTENT_LENGTH, body.len());
     if status == StatusCode::PARTIAL_CONTENT {
         b = b.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"));
-    }
-    if kind == Kind::Thumb {
-        b = b.header(header::CACHE_CONTROL, "private, max-age=300");
     }
     b.body(body).unwrap_or_default()
 }
@@ -185,7 +197,7 @@ mod tests {
     fn serves_partial_content() {
         let d = tempfile::tempdir().unwrap();
         write_clip(d.path(), &meta("g", "1", 1, Review::Unreviewed), 1000);
-        let clip = crate::clips::find(d.path(), "g", "1").unwrap();
+        let clip = crate::clips::find(d.path(), d.path(), "g", "1").unwrap();
         let r = serve(&clip, Kind::Video, Some("bytes=10-19"));
         assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(r.body().len(), 10);

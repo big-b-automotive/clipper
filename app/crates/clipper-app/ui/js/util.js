@@ -136,6 +136,7 @@ const base = 'http://clip.localhost';
 // The size is a cache buster: trimming rewrites the file. Pending clips have no size yet.
 const stamp = (c) => (c.bytes ? `?v=${c.bytes}` : '');
 export const videoUrl = (c) => `${base}/${encodeURIComponent(c.game_id)}/${encodeURIComponent(c.id)}.mp4${stamp(c)}`;
+export const trackUrl = (c, name) => `${base}/${encodeURIComponent(c.game_id)}/${encodeURIComponent(c.id)}.${name}.m4a${stamp(c)}`;
 export const thumbUrl = (c) => `${base}/${encodeURIComponent(c.game_id)}/${encodeURIComponent(c.id)}.jpg${stamp(c)}`;
 
 // Program and game icons. The library re-renders every time the poll sees a change, so what is

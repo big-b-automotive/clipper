@@ -10,4 +10,5 @@ pub mod library;
 pub mod paths;
 pub mod ring;
 pub mod status;
+pub mod tracks;
 pub mod types;

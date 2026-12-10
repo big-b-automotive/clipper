@@ -651,6 +651,7 @@ fn spawn_cleanup(cfg: Config) {
                     }
                 }
             }
+            clipper_core::tracks::prune(&clips);
             for c in library::plan_cleanup(&clips, &cfg, unix_now()) {
                 match library::remove(&c) {
                     Ok(()) => tracing::info!("cleanup removed {}", c.meta.id),
@@ -1036,7 +1037,6 @@ impl Worker {
             return None;
         }
         let mut f = winutil::facts(hwnd, false)?;
-        let own_pid = self.ctx.own_pid;
         fn lists(c: &Config, own_pid: u32) -> Lists<'_> {
             Lists {
                 games: &c.games,

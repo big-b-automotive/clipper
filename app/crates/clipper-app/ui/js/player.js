@@ -4,6 +4,7 @@ import { toast } from './toast.js';
 import {
   h, icon, clear, append, clamp, timecode, clipTitle, videoUrl, keyOf,
 } from './util.js';
+import { createTrackAudio } from './trackaudio.js';
 import { openMenu } from './menu.js';
 import { startExport, cancelExport, exporting, drawProgress } from './exporter.js';
 
@@ -57,6 +58,10 @@ export function createPlayer({ exit, showHelp }) {
   // Kept in the layout while hidden so the controls do not jump when a trim appears.
   const trimTools = h('div', { class: 'trim-tools off', inert: true, 'aria-hidden': 'true' }, trimEl, trimBtn, resetTrim);
   const volBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Mute preview (M)', title: 'Mute preview (M)', onclick: () => toggleVolume() }, icon('speaker'));
+  // The preview plays the tracks separately when it can, so the track toggles are heard live.
+  let previewMuted = false;
+  const applyMute = () => { video.muted = previewMuted || audio.active || audio.pending; };
+  const audio = createTrackAudio(video, applyMute);
   const muted = { game: false, chat: false, mic: false };
   const trackBtns = {};
   const mkTrack = (k, label, ic, key) => {
@@ -122,6 +127,7 @@ export function createPlayer({ exit, showHelp }) {
     } else {
       if (!exporting()) hideProgress(); // a "Trimming…" box from another clip must not linger
       video.src = videoUrl(clip);
+      audio.load(clip);
       video.play().catch(() => {});
     }
     drawHeader();
@@ -135,6 +141,7 @@ export function createPlayer({ exit, showHelp }) {
     cancelAnimationFrame(raf);
     video.pause();
     video.removeAttribute('src');
+    audio.release();
     video.load();
     metaReady = false;
   }
@@ -199,9 +206,11 @@ export function createPlayer({ exit, showHelp }) {
     draw();
   }
   function toggleVolume() {
-    video.muted = !video.muted;
-    clear(volBtn).append(icon(video.muted ? 'speakerOff' : 'speaker'));
-    volBtn.setAttribute('aria-pressed', String(video.muted));
+    previewMuted = !previewMuted;
+    applyMute();
+    audio.setMaster(previewMuted);
+    clear(volBtn).append(icon(previewMuted ? 'speakerOff' : 'speaker'));
+    volBtn.setAttribute('aria-pressed', String(previewMuted));
   }
 
   // ---- drawing
@@ -215,6 +224,7 @@ export function createPlayer({ exit, showHelp }) {
   function drawTracks() {
     let any = false;
     for (const [k, b] of Object.entries(trackBtns)) {
+      audio.setMuted(k, muted[k]);
       b.setAttribute('aria-pressed', String(muted[k]));
       b.classList.toggle('muted', muted[k]);
       b.querySelector('.icon').replaceWith(icon(muted[k] ? 'speakerOff' : { game: 'game', chat: 'chat', mic: 'mic' }[k], 15));
@@ -557,12 +567,14 @@ export function createPlayer({ exit, showHelp }) {
     hiddenAt = video.currentTime;
     video.pause();
     video.removeAttribute('src');
+    audio.release();
     video.load();
   }
   function onVisible() {
     if (el.hidden || video.getAttribute('src') || hiddenAt == null || trimBusy()) return;
     const c = cur();
     if (c) video.src = videoUrl(c);
+      audio.load(c);
   }
 
   function onKey(e) {
@@ -618,6 +630,7 @@ export function createPlayer({ exit, showHelp }) {
       cancelAnimationFrame(raf);
       video.pause();
       video.removeAttribute('src');
+    audio.release();
       video.load();
       curKey = null;
     },

@@ -18,6 +18,8 @@ const MAX_CHUNK: u64 = 8 << 20;
 pub enum Kind {
     Video,
     Thumb,
+    /// One audio track of the clip, by index into `tracks::NAMES`.
+    Track(usize),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -54,6 +56,13 @@ pub fn parse_path(path: &str) -> Option<(String, String, Kind)> {
     }
     if let Some(id) = file.strip_suffix(".mp4") {
         return Some((game, id.to_string(), Kind::Video));
+    }
+    // `<id>.<track>.m4a`
+    if let Some((id, name)) = file.strip_suffix(".m4a").and_then(|f| f.rsplit_once('.')) {
+        let i = clipper_core::tracks::NAMES
+            .iter()
+            .position(|n| *n == name)?;
+        return Some((game, id.to_string(), Kind::Track(i)));
     }
     let id = file.strip_suffix(".jpg")?;
     Some((game, id.to_string(), Kind::Thumb))
@@ -169,7 +178,20 @@ pub fn serve(clip: &Clip, kind: Kind, range: Option<&str>) -> Response<Vec<u8>> 
             library::cover(&clip.video()).or_else(|| std::fs::read(clip.legacy_thumbnail()).ok()),
         );
     }
-    let path = clip.video();
+    let (path, mime) = match kind {
+        Kind::Track(i) => {
+            let found = clipper_core::tracks::ensure(clip, &crate::trim::ffmpeg())
+                .map(|d| clipper_core::tracks::file(&d, clipper_core::tracks::NAMES[i]));
+            match found {
+                Ok(p) => (p, "audio/mp4"),
+                Err(e) => {
+                    tracing::warn!("no track for {}: {e:#}", clip.meta.id);
+                    return empty(StatusCode::NOT_FOUND);
+                }
+            }
+        }
+        _ => (clip.video(), "video/mp4"),
+    };
     let Ok(mut file) = File::open(&path) else {
         return empty(StatusCode::NOT_FOUND);
     };
@@ -197,7 +219,7 @@ pub fn serve(clip: &Clip, kind: Kind, range: Option<&str>) -> Response<Vec<u8>> 
     }
     let mut b = Response::builder()
         .status(status)
-        .header(header::CONTENT_TYPE, "video/mp4")
+        .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::CONTENT_LENGTH, body.len());
@@ -221,6 +243,12 @@ mod tests {
         );
         assert_eq!(parse_path("/halo/x.jpg").map(|p| p.2), Some(Kind::Thumb));
         assert!(parse_path("/halo/x.json").is_none());
+        assert_eq!(
+            parse_path("/halo/2026-1.chat.m4a"),
+            Some(("halo".into(), "2026-1".into(), Kind::Track(1)))
+        );
+        assert!(parse_path("/halo/2026-1.bogus.m4a").is_none());
+        assert!(parse_path("/halo/2026-1.m4a").is_none());
         assert!(parse_path("/halo/a/b.mp4").is_none());
         assert!(parse_path("/halo").is_none());
         assert!(parse_path("/%zz/x.mp4").is_none());

@@ -6,6 +6,7 @@ use clipper_core::{
     library::{self, Clip, ClipMeta, Review},
     paths,
     ring::Chunk,
+    tracks,
     types::{ClipRequest, SAMPLE_RATE, Track, VIDEO_FPS},
 };
 use std::{
@@ -429,6 +430,20 @@ fn run_job(ffmpeg: &Path, job: SaveJob) -> anyhow::Result<ClipMeta> {
         return Err(e).context("write sidecar");
     }
     tracing::info!("saved clip {id} ({duration_s:.1}s)");
+    // Warm the editor's per-track audio now rather than when the clip is opened. Failing is
+    // harmless: the editor extracts them itself when it needs them.
+    let clip = Clip {
+        meta: meta.clone(),
+        dir: out_dir.clone(),
+        meta_dir: sidecar.parent().map(Path::to_path_buf).unwrap_or_default(),
+        bytes: 0,
+    };
+    let ffmpeg = ffmpeg.to_path_buf();
+    std::thread::spawn(move || {
+        if let Err(e) = tracks::ensure(&clip, &ffmpeg) {
+            tracing::warn!("could not extract the tracks of {}: {e:#}", clip.meta.id);
+        }
+    });
     Ok(meta)
 }
 

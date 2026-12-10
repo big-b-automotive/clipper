@@ -437,6 +437,7 @@ input { user-select: text; }
 .rows { display: flex; flex-direction: column; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 28px; padding: 14px 0; border-bottom: 1px solid var(--line); }
 .row.wide { display: block; }
+.row.off { opacity: .45; filter: grayscale(1); }
 .row-text { flex: 1; min-width: 0; max-width: 460px; }
 .row-label { font-weight: 500; display: block; }
 .row-desc { color: var(--muted); font-size: 13px; margin-top: 2px; max-width: 62ch; }

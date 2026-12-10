@@ -248,6 +248,15 @@ export function createSettings({ updater }) {
   function render() {
     if (!cfg()) return;
     const c = cfg();
+    /** Greys a row out and makes it unusable while "Always record" makes it irrelevant. */
+    const off = (r) => {
+      if (c.record_all) {
+        r.classList.add('off');
+        r.inert = true;
+        r.title = 'Not used while Always record is on.';
+      }
+      return r;
+    };
     const modelNote = store.kws.installed
       ? h('p', { class: 'callout ok' }, icon('check', 16), 'Voice model installed. Phrases are active when the recorder runs.')
       : h('p', { class: 'callout warn' }, icon('alert', 16),
@@ -293,9 +302,10 @@ export function createSettings({ updater }) {
             numberInput('exp', 'expire_days', { min: 0, max: 3650, step: 1, unit: 'days' }), 'exp')),
 
         section('Apps', null,
+          row('Always record', 'Record whatever program is in front, not just games. The two lists below are not used while this is on.', sw('recordall', 'record_all', render), 'recordall'),
           row('Voice chat apps', 'Always recorded as Chat. Use the program name, like discord.exe.', tagList('chat_apps', 'name.exe', 'chatapps'), 'chatapps'),
-          row('Always record', 'Programs Clipper should always treat as games, even if they are not in your library yet. Use the program name.', tagList('games', 'name.exe', 'gameapps'), 'gameapps'),
-          row('Never record', 'Clipper will ignore these programs.', tagList('ignored', 'name.exe', 'ignoreapps'), 'ignoreapps')),
+          off(row('Treat as games', 'Programs Clipper should always treat as games, even if they are not in your library yet. Use the program name.', tagList('games', 'name.exe', 'gameapps'), 'gameapps')),
+          off(row('Never record', 'Clipper will ignore these programs.', tagList('ignored', 'name.exe', 'ignoreapps'), 'ignoreapps'))),
 
         section('Learning', null,
           row('What Clipper learned', 'Keeping a clip makes similar moments more likely, deleting makes them less likely, per game. Nothing leaves your PC.', learning(), 'reset-learning')),

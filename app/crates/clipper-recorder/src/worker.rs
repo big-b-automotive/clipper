@@ -888,7 +888,7 @@ impl Worker {
         let path = winutil::image_path(pid)?;
         // Even the test override must respect the ignore list.
         let exe_name = path.file_name()?.to_string_lossy().to_lowercase();
-        if detect::listed(&self.ctx.cfg.ignored, &exe_name) {
+        if !self.ctx.cfg.record_all && detect::listed(&self.ctx.cfg.ignored, &exe_name) {
             return None;
         }
         if !forced {
@@ -898,6 +898,7 @@ impl Worker {
                 games: &cfg.games,
                 ignored: &cfg.ignored,
                 own_pid: self.ctx.own_pid,
+                record_all: cfg.record_all,
             };
             if detect::wants_modules(&lists, &f) {
                 f.modules = self.module_list(pid);
@@ -907,6 +908,7 @@ impl Worker {
                 games: &cfg.games,
                 ignored: &cfg.ignored,
                 own_pid: self.ctx.own_pid,
+                record_all: cfg.record_all,
             };
             if !detect::is_game(&lists, &f) {
                 return None;
@@ -949,7 +951,9 @@ impl Worker {
     fn update_sessions(&mut self) {
         for s in &mut self.sessions {
             // Ending (not just pausing) the session means a later focus cannot resume it by pid.
-            if !s.ended && detect::session_blocked(&self.ctx.cfg.ignored, &s.exe) {
+            if !s.ended
+                && detect::session_blocked(&self.ctx.cfg.ignored, self.ctx.cfg.record_all, &s.exe)
+            {
                 tracing::info!("{} is now ignored; stopping", s.name);
                 s.pause(&mut self.ctx);
                 s.ended = true;

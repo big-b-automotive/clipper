@@ -18,6 +18,8 @@ pub struct Config {
     pub auto_keep: bool,
     /// The window asks GitHub about once a day whether a newer version exists.
     pub check_updates: bool,
+    /// Record whatever program is in front, skipping game detection and both app lists.
+    pub record_all: bool,
     pub save_hotkey: Hotkey,
     pub mark_hotkey: Hotkey,
     pub phrases: Vec<Phrase>,
@@ -62,6 +64,7 @@ impl Default for Config {
             developer_mode: false,
             auto_keep: false,
             check_updates: true,
+            record_all: false,
             // Alt+F9/F10 and Alt+Shift+F10 belong to NVIDIA's recorder.
             save_hotkey: Hotkey {
                 ctrl: true,

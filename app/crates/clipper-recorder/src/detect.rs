@@ -43,6 +43,8 @@ pub struct Lists<'a> {
     pub games: &'a [String],
     pub ignored: &'a [String],
     pub own_pid: u32,
+    /// Record any foreground program: the lists and heuristics no longer apply.
+    pub record_all: bool,
 }
 
 const OWN: &[&str] = &["clipper-recorder.exe", "clipper.exe"];
@@ -221,7 +223,9 @@ fn looks_like_app(f: &Facts, modules: &[String]) -> bool {
 }
 
 fn excluded(l: &Lists, f: &Facts) -> bool {
-    f.exe.is_empty() || is_own(&f.exe, f.pid, l.own_pid) || listed(l.ignored, &f.exe)
+    f.exe.is_empty()
+        || is_own(&f.exe, f.pid, l.own_pid)
+        || (!l.record_all && listed(l.ignored, &f.exe))
 }
 
 pub fn listed(list: &[String], exe: &str) -> bool {
@@ -231,6 +235,7 @@ pub fn listed(list: &[String], exe: &str) -> bool {
 /// Whether the module list could change the decision, so it is worth scanning for.
 pub fn wants_modules(l: &Lists, f: &Facts) -> bool {
     !excluded(l, f)
+        && !l.record_all
         && !listed(l.games, &f.exe)
         && !NEVER.contains(&f.exe.as_str())
         && !NEVER_CLASSES.contains(&f.class.to_lowercase().as_str())
@@ -242,6 +247,10 @@ pub fn wants_modules(l: &Lists, f: &Facts) -> bool {
 pub fn is_game(l: &Lists, f: &Facts) -> bool {
     if excluded(l, f) {
         return false;
+    }
+    if l.record_all {
+        // Only the desktop and taskbar are never worth a session.
+        return !NEVER_CLASSES.contains(&f.class.to_lowercase().as_str());
     }
     // Explicit config beats every heuristic, including the never-list.
     if listed(l.games, &f.exe) {
@@ -265,8 +274,8 @@ pub fn is_game(l: &Lists, f: &Facts) -> bool {
 }
 
 /// An active session must stop when its executable is added to the ignore list.
-pub fn session_blocked(ignored: &[String], exe: &str) -> bool {
-    listed(ignored, exe)
+pub fn session_blocked(ignored: &[String], record_all: bool, exe: &str) -> bool {
+    !record_all && listed(ignored, exe)
 }
 
 #[cfg(test)]
@@ -305,6 +314,7 @@ mod tests {
             games,
             ignored,
             own_pid: 99,
+            record_all: false,
         }
     }
 
@@ -488,9 +498,32 @@ mod tests {
     #[test]
     fn active_session_is_blocked_once_exe_is_ignored() {
         let ignored = vec!["game.exe".to_string()];
-        assert!(session_blocked(&ignored, "GAME.exe"));
-        assert!(!session_blocked(&ignored, "other.exe"));
-        assert!(!session_blocked(&[], "game.exe"));
+        assert!(session_blocked(&ignored, false, "GAME.exe"));
+        assert!(!session_blocked(&ignored, false, "other.exe"));
+        assert!(!session_blocked(&[], false, "game.exe"));
+        assert!(!session_blocked(&ignored, true, "game.exe"));
+    }
+
+    #[test]
+    fn record_all_ignores_lists_and_heuristics_but_not_ourselves_or_the_desktop() {
+        let ignored = vec!["chrome.exe".to_string()];
+        let mut l = lists(&[], &ignored);
+        l.record_all = true;
+        let mut f = facts("chrome.exe", "c:\\program files\\chrome.exe");
+        f.caption = true;
+        f.window = Rect {
+            left: 0,
+            top: 0,
+            right: 10,
+            bottom: 10,
+        };
+        assert!(is_game(&l, &f));
+        assert!(!wants_modules(&l, &f));
+        f.exe = "clipper.exe".into();
+        assert!(!is_game(&l, &f));
+        let mut desktop = facts("explorer.exe", "");
+        desktop.class = "Progman".into();
+        assert!(!is_game(&l, &desktop));
     }
 
     #[test]

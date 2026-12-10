@@ -19,10 +19,10 @@ A keyword spotter (sherpa-onnx, offline) listens to mic and chat.
 
 | Role | Example | Effect |
 |---|---|---|
-| **Heads-up** | "most clutch moment" | Never clips alone. For 90 seconds, one moderate audio signal suffices, and the clip starts at the phrase. The buffer spills to disk to reach back that far. If no moment follows, nothing is saved. |
+| **Heads-up** | "clutch" | Never clips alone. For 90 seconds, one moderate audio signal suffices, and the clip starts at the phrase. The buffer spills to disk to reach back that far. If no moment follows, nothing is saved. |
 | **Clip-it** | "clip that" | From mic: same as the save hotkey. From chat: one moderate signal. |
 
-Use fragments, not whole sentences; avoid single words. Releases include the model. From source, unpack `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` (17.6 MB, from the sherpa-onnx `kws-models` GitHub release) so its files sit directly in `%APPDATA%\Clipper\models\kws`. Without it, everything else works.
+Use short phrases, not whole sentences. Single words are fine for heads-ups, which never clip alone, but risky for clip-it phrases. Releases include the model. From source, unpack `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` (17.6 MB, from the sherpa-onnx `kws-models` GitHub release) so its files sit directly in `%APPDATA%\Clipper\models\kws`. Without it, everything else works.
 
 ## Learning
 Keep/delete nudges per-game weights for the signals behind that clip, bounded to 0.5x-1.5x so one bad evening cannot wreck it. Expiry is not feedback. Manual clips are not feedback. One button resets.

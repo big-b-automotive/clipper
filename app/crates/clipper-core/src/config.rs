@@ -76,8 +76,7 @@ impl Default for Config {
                 vk: 0x78,
             },
             phrases: vec![
-                phrase("most clutch moment", PhraseRole::HeadsUp),
-                phrase("they're calling it", PhraseRole::HeadsUp),
+                phrase("clutch", PhraseRole::HeadsUp),
                 phrase("clip that", PhraseRole::ClipIt),
             ],
             chat_apps: [

@@ -597,11 +597,11 @@ fn spawn_cleanup(cfg: Config) {
 }
 
 fn launch_review(game_id: &str) {
-    let Some(exe) = winutil::own_dir().map(|d| d.join("clipper-app.exe")) else {
+    let Some(exe) = winutil::own_dir().map(|d| d.join("clipper.exe")) else {
         return;
     };
     if !exe.exists() {
-        tracing::info!("clipper-app.exe not found; skipping review");
+        tracing::info!("clipper.exe not found; skipping review");
         return;
     }
     // DETACHED_PROCESS: the app must not inherit a console.

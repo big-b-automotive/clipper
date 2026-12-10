@@ -17,7 +17,7 @@ pub fn cache(game_id: String, exe: String, path: PathBuf) {
     let _ = std::thread::Builder::new()
         .name("clipper-icons".into())
         .spawn(move || {
-            let Some(png) = clipper_icon::png_from_exe(&path) else {
+            let Some(png) = clipper_win::icon::png_from_exe(&path) else {
                 tracing::info!("no icon for {}", path.display());
                 return;
             };

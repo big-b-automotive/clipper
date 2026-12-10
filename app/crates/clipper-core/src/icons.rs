@@ -1,5 +1,5 @@
 //! The icon cache: PNG files under `paths::icons_dir()`, written by the recorder and the app
-//! and served by the app. Platform independent; extracting icons lives in `clipper-icon`.
+//! and served by the app. Platform independent; extracting icons lives in `clipper-win`.
 
 use std::{
     path::{Path, PathBuf},

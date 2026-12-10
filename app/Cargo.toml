@@ -11,7 +11,7 @@ publish = false
 clipper-core = { path = "crates/clipper-core" }
 clipper-video = { path = "crates/clipper-video" }
 clipper-audio = { path = "crates/clipper-audio" }
-clipper-icon = { path = "crates/clipper-icon" }
+clipper-win = { path = "crates/clipper-win" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -213,11 +213,11 @@ fn set_autostart(on: bool) -> anyhow::Result<()> {
 }
 
 pub fn open_app() {
-    let Some(exe) = winutil::own_dir().map(|d| d.join("clipper-app.exe")) else {
+    let Some(exe) = winutil::own_dir().map(|d| d.join("clipper.exe")) else {
         return;
     };
     if !exe.exists() {
-        tracing::warn!("clipper-app.exe not found next to the recorder");
+        tracing::warn!("clipper.exe not found next to the recorder");
         return;
     }
     // DETACHED_PROCESS: the app must never share our console.

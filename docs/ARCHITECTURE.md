@@ -10,7 +10,7 @@ They share only files. Writers use temp file + rename. Readers poll modification
 | Crate | Owns | Windows APIs |
 |---|---|---|
 | `clipper-core` | Types, config, library, ring buffer, detector, learning, dev log | No |
-| `clipper-icon` | Program icon to PNG | Yes |
+| `clipper-win` | Program icon to PNG | Yes |
 | `clipper-video` | Window capture, H.264 encoding, video features | Yes |
 | `clipper-audio` | Per-process capture, categories, audio features, keyword spotting | Yes |
 | `clipper-recorder` | Session lifecycle, saving, tray, hotkeys, toast, sound | Yes |
@@ -58,4 +58,4 @@ The public signatures in each crate's `lib.rs` are the contract between modules.
 
 ## Logo
 
-`design/logo.afdesign` is the source and `crates/clipper-app/ui/img/logo.svg` its export, which the app shows directly. After changing it, run `design/make-icons.mjs` to rebuild the `.ico` files of both programs and the tray.
+`design/logo.afdesign` is the source and `app/crates/clipper-app/ui/img/logo.svg` its export, which the app shows directly. After changing it, run `design/make-icons.mjs` to rebuild the `.ico` files of both programs and the tray.

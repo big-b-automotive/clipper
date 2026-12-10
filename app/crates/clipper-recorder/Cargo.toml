@@ -6,7 +6,7 @@ publish.workspace = true
 
 [dependencies]
 clipper-core.workspace = true
-clipper-icon.workspace = true
+clipper-win.workspace = true
 clipper-video.workspace = true
 clipper-audio.workspace = true
 anyhow.workspace = true

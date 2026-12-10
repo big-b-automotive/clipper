@@ -1,11 +1,11 @@
-// Builds every .ico from crates/clipper-app/ui/img/logo.svg, the export of logo.afdesign.
+// Builds every .ico from app/crates/clipper-app/ui/img/logo.svg, the export of logo.afdesign.
 // Run after changing the logo:  npm i --no-save @resvg/resvg-js && node design/make-icons.mjs
 import { Resvg } from '@resvg/resvg-js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const crates = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'crates');
+const crates = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'app', 'crates');
 const logo = fs.readFileSync(path.join(crates, 'clipper-app/ui/img/logo.svg'), 'utf8');
 
 const AMBER = '#e8b04a', FILL = '#3a352b', GRIP = '#775924';

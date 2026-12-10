@@ -122,7 +122,7 @@ pub fn cache_icon(exe: &str, path: &Path) {
     if icons::fresh(&target) {
         return;
     }
-    if let Some(png) = clipper_icon::png_from_exe(path)
+    if let Some(png) = clipper_win::icon::png_from_exe(path)
         && let Err(e) = icons::write(&target, &png)
     {
         tracing::warn!("could not cache {}: {e}", target.display());

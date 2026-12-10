@@ -1,4 +1,4 @@
-/target
+/app/target
+/app/models
+/app/crates/clipper-app/gen
 *.log
-/models
-/crates/clipper-app/gen

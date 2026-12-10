@@ -5,9 +5,13 @@ edition.workspace = true
 publish.workspace = true
 build = "build.rs"
 
+[[bin]]
+name = "clipper"
+path = "src/main.rs"
+
 [dependencies]
 clipper-core.workspace = true
-clipper-icon.workspace = true
+clipper-win.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

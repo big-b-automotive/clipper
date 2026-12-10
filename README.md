@@ -5,11 +5,12 @@ A Windows clipping app that stays out of sight, notices good moments, and saves 
 It follows **LIPS**: **L**ightweight, **I**ntuitive, **P**retty, **S**mart. Everything runs locally. There is no account, upload, or telemetry.
 
 - `clipper-recorder.exe` is always on: capture, replay buffer, detection, tray icon.
-- `clipper-app.exe` is the Tauri window: review, trim, copy (under Discord's 20 MB limit), settings. It opens only while the recorder runs, and quits with it.
+- `clipper.exe` is the Tauri window: review, trim, copy (under Discord's 20 MB limit), settings. It opens only while the recorder runs, and quits with it.
 
 ## Run from source
 Requires Windows 11, the toolchain in `rust-toolchain.toml`, MSVC build tools, and `ffmpeg`/`ffprobe` on `PATH`.
 
+    cd app
     cargo build --release
     target\release\clipper-recorder.exe
 

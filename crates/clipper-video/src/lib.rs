@@ -1,7 +1,43 @@
 //! Window capture, H.264 encoding and video features. See docs/ARCHITECTURE.md.
+//!
+//! Pipeline (all on one worker thread plus the OS capture thread and the encoder's event thread):
+//! WGC frame -> latest texture -> 60 fps absolute-deadline pacer -> VideoProcessor (NV12,
+//! BT.709 limited) -> hardware MFT -> Annex B chunks -> SpillRing.
 
-use clipper_core::{ring::Chunk, types::VideoFeat};
-use std::path::PathBuf;
+mod annexb;
+mod capture;
+mod encoder;
+mod features;
+mod gpu;
+mod pacing;
+
+use anyhow::Context;
+use clipper_core::{clock::now_us, ring::Chunk, types::VideoFeat};
+use parking_lot::Mutex;
+use clipper_core::ring::SpillRing;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+use windows::Win32::{
+    Foundation::{CloseHandle, HANDLE},
+    Media::MediaFoundation::{MF_VERSION, MFSTARTUP_FULL, MFShutdown, MFStartup},
+    System::{
+        Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
+        Threading::{
+            CREATE_EVENT_MANUAL_RESET, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateEventExW,
+            CreateWaitableTimerExW, EVENT_ALL_ACCESS, INFINITE, SetEvent, SetWaitableTimer,
+            TIMER_ALL_ACCESS, WaitForMultipleObjects,
+        },
+    },
+    UI::WindowsAndMessaging::IsWindow,
+};
 
 #[derive(Clone, Debug)]
 pub struct VideoConfig {
@@ -11,25 +47,390 @@ pub struct VideoConfig {
     pub spill_dir: PathBuf,
 }
 
+/// COM interface wrapper asserting free-threaded use. Justified per use: the D3D11 device has
+/// multithread protection on, and the async MFT and its event queue are documented thread-safe.
+pub(crate) struct Agile<T>(pub T);
+// SAFETY: see type docs; every wrapped object is only used through thread-safe COM entry points.
+unsafe impl<T> Send for Agile<T> {}
+unsafe impl<T> Sync for Agile<T> {}
+impl<T> std::ops::Deref for Agile<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+/// First failure wins; the message is what `failed()` reports.
+pub(crate) struct Fail(Mutex<Option<String>>);
+
+impl Fail {
+    fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+    pub(crate) fn set(&self, msg: String) {
+        let mut g = self.0.lock();
+        if g.is_none() {
+            tracing::warn!("video capture failed: {msg}");
+            *g = Some(msg);
+        }
+    }
+    fn get(&self) -> Option<String> {
+        self.0.lock().clone()
+    }
+}
+
+/// Win32 handle that is safe to share: event/timer handles are kernel objects.
+struct Handle(HANDLE);
+// SAFETY: kernel handles may be used from any thread.
+unsafe impl Send for Handle {}
+unsafe impl Sync for Handle {}
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: we own the handle.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+struct Stop {
+    flag: AtomicBool,
+    event: Handle,
+}
+
+impl Stop {
+    fn new() -> anyhow::Result<Self> {
+        // SAFETY: plain kernel object creation.
+        let h = unsafe {
+            CreateEventExW(None, None, CREATE_EVENT_MANUAL_RESET, EVENT_ALL_ACCESS.0)
+        }?;
+        Ok(Self {
+            flag: AtomicBool::new(false),
+            event: Handle(h),
+        })
+    }
+    fn signal(&self) {
+        self.flag.store(true, Ordering::Release);
+        // SAFETY: valid event handle.
+        unsafe {
+            let _ = SetEvent(self.event.0);
+        }
+    }
+    fn is_set(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+    }
+}
+
 /// Running capture. Dropping it stops all threads.
-pub struct VideoRecorder {}
+pub struct VideoRecorder {
+    ring: Arc<Mutex<SpillRing>>,
+    feat: Arc<Mutex<VideoFeat>>,
+    fail: Arc<Fail>,
+    stop: Arc<Stop>,
+    thread: Option<JoinHandle<()>>,
+}
 
 impl VideoRecorder {
-    pub fn start(_config: VideoConfig) -> anyhow::Result<Self> {
-        todo!()
+    pub fn start(config: VideoConfig) -> anyhow::Result<Self> {
+        let ring = Arc::new(Mutex::new(SpillRing::new(config.spill_dir.clone())));
+        let feat = Arc::new(Mutex::new(VideoFeat::default()));
+        let fail = Arc::new(Fail::new());
+        let stop = Arc::new(Stop::new()?);
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        let ctx = Worker {
+            cfg: config,
+            ring: ring.clone(),
+            feat: feat.clone(),
+            fail: fail.clone(),
+            stop: stop.clone(),
+        };
+        let thread = std::thread::Builder::new()
+            .name("clipper-video-pacer".into())
+            .spawn(move || worker_main(ctx, tx))
+            .context("spawn video thread")?;
+        let mut rec = Self {
+            ring,
+            feat,
+            fail,
+            stop,
+            thread: Some(thread),
+        };
+        match rx.recv_timeout(Duration::from_secs(15)) {
+            Ok(Ok(())) => Ok(rec),
+            Ok(Err(e)) => {
+                rec.shutdown();
+                Err(anyhow::anyhow!(e))
+            }
+            Err(_) => {
+                rec.shutdown();
+                Err(anyhow::anyhow!("video capture did not start within 15 s"))
+            }
+        }
     }
+
     pub fn features(&self) -> VideoFeat {
-        todo!()
+        *self.feat.lock()
     }
-    pub fn set_retention(&self, _us: i64) {
-        todo!()
+
+    pub fn set_retention(&self, us: i64) {
+        self.ring.lock().set_retention(us);
     }
+
     /// Annex B chunks, one per frame, starting on a keyframe. The first chunk's `t` is the clip start.
-    pub fn snapshot(&self, _start: i64, _end: i64) -> anyhow::Result<Vec<Chunk>> {
-        todo!()
+    pub fn snapshot(&self, start: i64, end: i64) -> anyhow::Result<Vec<Chunk>> {
+        Ok(self.ring.lock().snapshot(start, end)?)
     }
+
     /// Output size has changed, the window closed, or the device was lost: the caller must restart capture.
     pub fn failed(&self) -> Option<String> {
-        todo!()
+        self.fail.get()
+    }
+
+    fn shutdown(&mut self) {
+        self.stop.signal();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for VideoRecorder {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+struct Worker {
+    cfg: VideoConfig,
+    ring: Arc<Mutex<SpillRing>>,
+    feat: Arc<Mutex<VideoFeat>>,
+    fail: Arc<Fail>,
+    stop: Arc<Stop>,
+}
+
+struct ComMf;
+impl ComMf {
+    fn init() -> anyhow::Result<Self> {
+        // SAFETY: paired with Drop. MTA because WGC free-threaded callbacks and MF are MTA-friendly.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED).ok();
+            MFStartup(MF_VERSION, MFSTARTUP_FULL).context("MFStartup")?;
+        }
+        Ok(Self)
+    }
+}
+impl Drop for ComMf {
+    fn drop(&mut self) {
+        // SAFETY: balances init.
+        unsafe {
+            let _ = MFShutdown();
+            CoUninitialize();
+        }
+    }
+}
+
+fn worker_main(w: Worker, ready: mpsc::Sender<Result<(), String>>) {
+    let fail = w.fail.clone();
+    // Nothing on this thread may unwind into the host process.
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _com = match ComMf::init() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = ready.send(Err(format!("{e:#}")));
+                return;
+            }
+        };
+        match Pipeline::setup(&w) {
+            Ok(p) => {
+                let _ = ready.send(Ok(()));
+                p.run(&w);
+            }
+            Err(e) => {
+                let _ = ready.send(Err(format!("{e:#}")));
+            }
+        }
+    }));
+    if r.is_err() {
+        fail.set("internal panic in video thread".into());
+        let _ = ready.send(Err("internal panic in video thread".into()));
+    }
+}
+
+struct Pipeline {
+    gpu: gpu::Gpu,
+    cap: capture::Capture,
+    enc: encoder::Encoder,
+    scaler: gpu::Scaler,
+    views: Vec<gpu::OutView>,
+    sampler: gpu::FeatureSampler,
+    timer: Handle,
+}
+
+/// Fit within 1920x1080, keep aspect, never upscale, even dimensions.
+pub(crate) fn output_size(w: u32, h: u32) -> (u32, u32) {
+    let scale = (1920.0 / w as f64).min(1080.0 / h as f64).min(1.0);
+    let even = |v: f64| ((v.round() as u32).max(2)) & !1;
+    (even(w as f64 * scale), even(h as f64 * scale))
+}
+
+const FEATURE_EVERY: u64 = 15;
+
+impl Pipeline {
+    fn setup(w: &Worker) -> anyhow::Result<Self> {
+        let gpu = gpu::create_device().context("create device")?;
+        let cap = capture::Capture::start(&gpu, w.cfg.hwnd, w.fail.clone()).context("start capture")?;
+        // From here on `cap` must be stopped on error.
+        let built = (|| {
+            let out = output_size(cap.size.0, cap.size.1);
+            let enc = encoder::Encoder::new(&gpu, out, w.cfg.bitrate, w.ring.clone(), w.fail.clone()).context("create encoder")?;
+            let r = (|| {
+                let scaler = gpu::Scaler::new(&gpu, &cap.latest, cap.size, out, true).context("nv12 scaler")?;
+                let views = (0..enc.slot_count())
+                    .map(|i| scaler.output_view(enc.texture(i)).context("nv12 output view"))
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                let sampler =
+                    gpu::FeatureSampler::new(&gpu, &cap.latest, cap.size, w.feat.clone()).context("feature sampler")?;
+                Ok((scaler, views, sampler))
+            })();
+            match r {
+                Ok((scaler, views, sampler)) => Ok((enc, scaler, views, sampler)),
+                Err(e) => {
+                    enc.shutdown();
+                    Err(e)
+                }
+            }
+        })();
+        let (enc, scaler, views, sampler): (_, _, _, _) = match built {
+            Ok(v) => v,
+            Err(e) => {
+                cap.stop();
+                return Err(e);
+            }
+        };
+        // SAFETY: plain kernel object creation.
+        let timer = unsafe {
+            CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
+        };
+        let timer = match timer {
+            Ok(t) => Handle(t),
+            Err(e) => {
+                enc.shutdown();
+                cap.stop();
+                return Err(e.into());
+            }
+        };
+        // Wait for the first frame so the CFR timeline starts with real content.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !cap.has_frame.load(Ordering::Acquire) {
+            if Instant::now() > deadline || w.fail.get().is_some() || w.stop.is_set() {
+                enc.shutdown();
+                cap.stop();
+                anyhow::bail!(
+                    "{}",
+                    w.fail
+                        .get()
+                        .unwrap_or_else(|| "no frame received from the window within 5 s".into())
+                );
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(Self {
+            gpu,
+            cap,
+            enc,
+            scaler,
+            views,
+            sampler,
+            timer,
+        })
+    }
+
+    /// Sleep until `deadline` or stop. Returns false when stopping.
+    fn wait_until(&self, deadline: Instant, stop: &Stop) -> bool {
+        let now = Instant::now();
+        if deadline > now {
+            let ticks = -((deadline - now).as_nanos() as i64 / 100);
+            // SAFETY: valid handles; relative due time in 100 ns units.
+            unsafe {
+                if SetWaitableTimer(self.timer.0, &ticks, 0, None, None, false).is_ok() {
+                    WaitForMultipleObjects(&[self.timer.0, stop.event.0], false, INFINITE);
+                } else {
+                    std::thread::sleep(deadline - now);
+                }
+            }
+        }
+        !stop.is_set()
+    }
+
+    fn run(mut self, w: &Worker) {
+        let epoch = Instant::now();
+        let epoch_us = now_us();
+        // Tick index; also the encoder timestamp. Never skipped, never rewound.
+        let mut n: u64 = 0;
+        while !w.stop.is_set() && w.fail.get().is_none() {
+            let elapsed = epoch.elapsed().as_nanos() as u64;
+            let burst = match pacing::plan(elapsed, n) {
+                pacing::Plan::Sleep { until_ns } => {
+                    // Absolute deadlines from a fixed epoch: sleep jitter never accumulates.
+                    if !self.wait_until(epoch + Duration::from_nanos(until_ns), &w.stop) {
+                        break;
+                    }
+                    continue;
+                }
+                pacing::Plan::Fail => {
+                    w.fail.set("video pacer fell more than 5 s behind".into());
+                    break;
+                }
+                pacing::Plan::Emit(c) => c,
+            };
+            if n.is_multiple_of(60) && !window_alive(w.cfg.hwnd) {
+                w.fail.set("window closed".into());
+                break;
+            }
+            for i in 0..burst {
+                // Backpressure: if the encoder has no free slot, do not advance. The tick stays
+                // due, so it is emitted later (duplicates catch up) or the 5 s limit trips.
+                let Some(slot) = self.enc.acquire(Duration::from_millis(20)) else {
+                    break;
+                };
+                if let Err(e) = self.scaler.blt(&self.views[slot]) {
+                    self.enc.release(slot);
+                    w.fail.set(format!("video conversion failed: {e:#}"));
+                    break;
+                }
+                let t = epoch_us + (n * 1_000_000 / 60) as i64;
+                self.enc.submit(slot, n, t);
+                // Duplicates in a catch-up burst skip feature work.
+                if i == 0 {
+                    self.sampler.tick(&self.gpu, n.is_multiple_of(FEATURE_EVERY));
+                }
+                n += 1;
+            }
+        }
+        self.cap.stop();
+        self.enc.shutdown();
+    }
+}
+
+fn window_alive(hwnd: isize) -> bool {
+    // SAFETY: IsWindow accepts any value.
+    unsafe { IsWindow(Some(windows::Win32::Foundation::HWND(hwnd as *mut _))).as_bool() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::output_size;
+
+    #[test]
+    fn never_upscales_and_stays_even() {
+        assert_eq!(output_size(1280, 720), (1280, 720));
+        assert_eq!(output_size(801, 601), (800, 600));
+    }
+
+    #[test]
+    fn fits_and_keeps_aspect() {
+        assert_eq!(output_size(3840, 2160), (1920, 1080));
+        assert_eq!(output_size(2560, 1600), (1728, 1080));
+        assert_eq!(output_size(1920, 2000), (1036, 1080));
     }
 }

@@ -11,3 +11,17 @@ tracing.workspace = true
 parking_lot.workspace = true
 wasapi.workspace = true
 sherpa-onnx.workspace = true
+realfft = "3"
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Performance",
+    "Win32_System_Threading",
+    "Win32_System_Diagnostics_ToolHelp",
+]
+
+[dev-dependencies]
+tempfile.workspace = true

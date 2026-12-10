@@ -14,6 +14,8 @@ pub struct Config {
     pub library_cap_gb: f32,
     pub expire_days: u32,
     pub developer_mode: bool,
+    /// Save new clips as kept, without a review. Gives the learner no signal.
+    pub auto_keep: bool,
     pub save_hotkey: Hotkey,
     pub mark_hotkey: Hotkey,
     pub phrases: Vec<Phrase>,
@@ -56,6 +58,7 @@ impl Default for Config {
             library_cap_gb: 10.0,
             expire_days: 7,
             developer_mode: false,
+            auto_keep: false,
             // Alt+F9/F10 and Alt+Shift+F10 belong to NVIDIA's recorder.
             save_hotkey: Hotkey {
                 ctrl: true,

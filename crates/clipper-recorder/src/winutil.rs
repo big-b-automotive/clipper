@@ -24,7 +24,7 @@ use windows::{
         },
         UI::WindowsAndMessaging::{
             GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-            GetWindowThreadProcessId, IsWindow, IsZoomed, WS_CAPTION,
+            GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsZoomed, WS_CAPTION,
         },
     },
     core::PCWSTR,
@@ -59,6 +59,14 @@ pub fn window_pid(h: isize) -> u32 {
     // SAFETY: `pid` outlives the call; an invalid handle just leaves it at 0.
     unsafe { GetWindowThreadProcessId(hwnd(h), Some(&mut pid)) };
     pid
+}
+
+/// The window's title, empty if it has none.
+pub fn window_title(h: isize) -> String {
+    let mut buf = [0u16; 256];
+    // SAFETY: `buf` outlives the call; an invalid handle returns 0.
+    let n = unsafe { GetWindowTextW(hwnd(h), &mut buf) };
+    String::from_utf16_lossy(&buf[..usize::try_from(n).unwrap_or(0)])
 }
 
 pub fn window_exists(h: isize) -> bool {

@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { store, subscribe, startPolling, refreshClips, refreshConfig, visibleClips } from './store.js';
+import { store, subscribe, startPolling, refreshClips, refreshConfig, visibleClips, clearFilters } from './store.js';
 import { initToasts, toast } from './toast.js';
 import { createLibrary } from './library.js';
 import { createPlayer } from './player.js';
@@ -7,7 +7,7 @@ import { createSettings } from './settings.js';
 import { createHelp } from './help.js';
 import { createAddGame } from './addgame.js';
 import { createWindowButtons } from './titlebar.js';
-import { h, icon, clear, append, bytes } from './util.js';
+import { h, icon, clear, append, bytes, gameIcon } from './util.js';
 
 const app = document.getElementById('app');
 let view = 'library';
@@ -21,7 +21,7 @@ const storageEl = h('div', { class: 'storage', 'data-tauri-drag-region': true })
 // Tauri only drags from the exact element that carries the attribute; the rest of the bar's
 // passive parts let the pointer through to it (see app.css).
 const topbar = h('header', { class: 'topbar', 'data-tauri-drag-region': true },
-  h('div', { class: 'brand' }, icon('bracket', 22), h('span', { text: 'Clipper' })),
+  h('div', { class: 'brand' }, h('img', { src: 'img/logo.svg', alt: '', width: 24, height: 24, draggable: false }), h('span', { text: 'Clipper' })),
   nav,
   h('div', { class: 'spacer' }),
   storageEl, statusEl, createWindowButtons());
@@ -79,7 +79,9 @@ function drawChrome() {
   else if (s.recording) text = `Recording ${s.recording}`;
   else if (s.background) text = `${s.background} is in the background`;
   else text = 'Ready, waiting for a game';
-  statusEl.append(h('span', { class: 'dot', 'aria-hidden': 'true' }), h('span', { class: 'status-text', text, title: text }));
+  // Which program, when one is being recorded or waiting in the background (ids may be missing).
+  const gid = !s.running || s.problem || s.paused ? null : s.recording ? s.recording_id : s.background ? s.background_id : null;
+  append(statusEl, [h('span', { class: 'dot', 'aria-hidden': 'true' }), gid ? gameIcon(gid, 16) : null, h('span', { class: 'status-text', text, title: text })]);
   if (!s.running) {
     statusEl.append(h('button', {
       class: 'btn small', type: 'button', onclick: async (e) => {
@@ -116,6 +118,13 @@ subscribe((what) => {
   if (what === 'config' && view === 'library') library.render();
 });
 
+// ---- no browser context menu: the app has its own. Text fields keep the native one (cut, copy, paste).
+document.addEventListener('contextmenu', (e) => {
+  const t = e.target;
+  if (t instanceof Element && t.closest('input:not([type="checkbox"]):not([type="range"]), textarea, [contenteditable="true"]')) return;
+  e.preventDefault();
+});
+
 // ---- keyboard
 window.addEventListener('keydown', (e) => {
   if (addGame.isOpen()) { addGame.onKey(e); return; }
@@ -126,6 +135,13 @@ window.addEventListener('keydown', (e) => {
   }
   const t = e.target;
   const typing = t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
+  // "/" and Ctrl+F go to the library's search box, as in most apps with a list.
+  if (view === 'library' && !e.altKey && !e.metaKey &&
+    ((e.key === '/' && !e.ctrlKey && !typing) || (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'f'))) {
+    e.preventDefault();
+    library.focusSearch();
+    return;
+  }
   if (typing) return;
   if (e.key === '?' ) { e.preventDefault(); help.open(); return; }
   if (view === 'player') {
@@ -144,9 +160,10 @@ document.addEventListener('visibilitychange', () => {
 async function review(gameId) {
   await refreshClips();
   if (!gameId) return;
+  // Nothing else may hide the clips being reviewed.
+  clearFilters();
   store.filter.review = 'unreviewed';
   store.filter.game = gameId;
-  store.filterTouched = true;
   store.reviewBanner = true;
   const list = visibleClips();
   if (list.length) {

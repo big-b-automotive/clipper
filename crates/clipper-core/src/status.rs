@@ -7,12 +7,16 @@ pub struct Status {
     pub updated_unix: u64,
     /// Display name of the game being recorded.
     pub recording: Option<String>,
+    /// `game_id` of `recording`.
+    pub recording_id: Option<String>,
     pub paused: bool,
     /// Human-readable problem, such as a missing FFmpeg or microphone.
     pub problem: Option<String>,
     pub phrases_active: bool,
     /// A detected game that is still running but not focused, so not recorded right now.
     pub background: Option<String>,
+    /// `game_id` of `background`.
+    pub background_id: Option<String>,
     /// Clips that were triggered but are not files yet.
     pub pending: Vec<PendingClip>,
 }

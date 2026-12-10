@@ -6,7 +6,7 @@ use crate::{
     export,
     pending::PendingDeletes,
     recorder::{self, StatusDto},
-    settings,
+    settings, trim,
 };
 use clipper_core::{
     config::Config,
@@ -28,6 +28,7 @@ use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 pub struct AppState {
     pub pending: Mutex<PendingDeletes>,
+    pub trims: Mutex<trim::Trims>,
     /// Serializes sidecar/learning writes so keep, delete-commit and reset never interleave.
     pub io: Mutex<()>,
     pub jobs: Mutex<HashMap<u64, Arc<export::Job>>>,
@@ -119,6 +120,9 @@ pub fn keep_clip(state: St, game_id: String, id: String) -> Res<()> {
 #[tauri::command]
 pub fn delete_clip(state: St, game_id: String, id: String) -> Res<()> {
     let clip = find(&game_id, &id)?;
+    if lock(&state.trims).is_busy(&(game_id, id)) {
+        return Err("This clip is being trimmed. Try again in a moment.".into());
+    }
     lock(&state.pending).add(clip, Instant::now());
     Ok(())
 }
@@ -156,9 +160,12 @@ pub fn reset_learning(state: St) -> Res<()> {
     l.save().map_err(err)
 }
 
+/// Async: the first call also extracts each app's icon, which must not stall the window.
 #[tauri::command]
-pub fn open_apps() -> Vec<apps::OpenApp> {
-    apps::open_apps(&Config::load().games)
+pub async fn open_apps() -> Vec<apps::OpenApp> {
+    tauri::async_runtime::spawn_blocking(|| apps::open_apps(&Config::load().games))
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -195,21 +202,23 @@ pub fn initial_review(state: St) -> Option<String> {
 /// Move one clip's files to the Recycle Bin and apply learning. Runs off the UI thread.
 pub fn commit_delete(state: &AppState, clip: &Clip) {
     let key: ClipKey = (clip.meta.game_id.clone(), clip.meta.id.clone());
+    // A trim's original goes with the clip.
+    lock(&state.trims).forget(&key);
     {
         let _g = lock(&state.io);
         // The user may have kept it in the meantime; judge by what is on disk now.
-        let was_unreviewed = paths::read_json::<ClipMeta>(&clip.sidecar())
-            .map_or(clip.meta.review == Review::Unreviewed, |m| {
-                m.review == Review::Unreviewed
-            });
-        let files: Vec<PathBuf> = [clip.video(), clip.legacy_thumbnail()]
+        let negative = paths::read_json::<ClipMeta>(&clip.sidecar()).map_or_else(
+            || clips::delete_is_negative(&clip.meta),
+            |m| clips::delete_is_negative(&m),
+        );
+        let files: Vec<PathBuf> = [clip.video(), clip.legacy_thumbnail(), trim::orig_path(clip)]
             .into_iter()
             .filter(|p| p.exists())
             .collect();
         match trash::delete_all(&files) {
             Ok(()) => {
                 let _ = std::fs::remove_file(clip.sidecar());
-                if was_unreviewed {
+                if negative {
                     learn(&clip.meta, false);
                 }
             }
@@ -219,10 +228,35 @@ pub fn commit_delete(state: &AppState, clip: &Clip) {
     lock(&state.pending).finish(&key);
 }
 
+/// Sends a trim's original to the Recycle Bin once it can no longer be undone. If that fails
+/// the file stays, and the next start finds it.
+fn commit_trim(state: &AppState, e: &trim::Entry) {
+    trim::dispose(&e.orig());
+    lock(&state.trims).done(&(e.clip.meta.game_id.clone(), e.clip.meta.id.clone()));
+}
+
+/// Carries learned weights over to games whose id changed when their folder was renamed.
+pub fn rename_learned(moved: &[(String, String)]) {
+    if moved.is_empty() {
+        return;
+    }
+    let mut l = Learned::load();
+    for (old, new) in moved {
+        l.rename(old, new);
+    }
+    if let Err(e) = l.save() {
+        tracing::warn!("could not move learned weights: {e:#}");
+    }
+}
+
 pub fn commit_due(state: &AppState) {
     let due = lock(&state.pending).take_due(Instant::now());
     for c in due {
         commit_delete(state, &c);
+    }
+    let trims = lock(&state.trims).take_due(Instant::now());
+    for e in trims {
+        commit_trim(state, &e);
     }
 }
 
@@ -230,6 +264,10 @@ pub fn commit_all(state: &AppState) {
     let all = lock(&state.pending).take_all();
     for c in all {
         commit_delete(state, &c);
+    }
+    let trims = lock(&state.trims).take_all();
+    for e in trims {
+        commit_trim(state, &e);
     }
     // An in-flight commit from the background thread holds `io`; wait for it.
     drop(lock(&state.io));
@@ -337,5 +375,97 @@ pub fn export_clip(app: AppHandle, window: WebviewWindow, state: St, args: Expor
 pub fn cancel_export(state: St, job: u64) {
     if let Some(j) = lock(&state.jobs).get(&job) {
         j.cancel();
+    }
+}
+
+/// Cuts the clip's own file to `[start, end]`. Resolves to the new length in seconds.
+#[tauri::command]
+pub async fn trim_clip(
+    state: St<'_>,
+    game_id: String,
+    id: String,
+    start: f64,
+    end: f64,
+) -> Res<f64> {
+    let state = Arc::clone(&*state);
+    tauri::async_runtime::spawn_blocking(move || run_trim(&state, &game_id, &id, start, end))
+        .await
+        .map_err(err)?
+}
+
+fn run_trim(state: &AppState, game_id: &str, id: &str, start: f64, end: f64) -> Res<f64> {
+    let clip = find(game_id, id)?;
+    let key: ClipKey = (game_id.to_string(), id.to_string());
+    if lock(&state.pending).hidden().contains(&key) {
+        return Err("That clip is being deleted.".into());
+    }
+    let range = trim::check_range(start, end, f64::from(clip.meta.duration_s))?;
+    let earlier = lock(&state.trims).begin(&key)?;
+    let result = (|| {
+        // Only one original can wait beside a clip: the earlier trim is final now.
+        if let Some(e) = earlier
+            && !trim::dispose(&e.orig())
+        {
+            lock(&state.trims).arm(key.clone(), e);
+            return Err("Could not clear the previous original. Try again in a moment.".into());
+        }
+        trim_now(state, &clip, range)
+    })();
+    lock(&state.trims).end(&key);
+    result
+}
+
+fn trim_now(state: &AppState, clip: &Clip, range: export::Trim) -> Res<f64> {
+    let job_id = state.next_job.fetch_add(1, Ordering::SeqCst);
+    let job = Arc::new(export::Job::default());
+    lock(&state.jobs).insert(job_id, job.clone());
+    let encoded = trim::encode(&job, &trim::ffmpeg(), clip, range);
+    lock(&state.jobs).remove(&job_id);
+    let part = trim::part_path(clip);
+    let seconds = match encoded {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            return Err(match e {
+                export::RunError::Cancelled => "The trim was cancelled.".to_string(),
+                export::RunError::Failed(m) => format!("Could not trim this clip. {m}"),
+            });
+        }
+    };
+    let _g = lock(&state.io);
+    let (video, orig) = (clip.video(), trim::orig_path(clip));
+    trim::swap_in(&video, &part, &orig).map_err(err)?;
+    if let Err(e) = clips::set_duration(clip, seconds as f32) {
+        // The sidecar must match the file: put the original back.
+        let _ = trim::restore(&video, &orig);
+        return Err(err(e));
+    }
+    lock(&state.trims).arm(
+        (clip.meta.game_id.clone(), clip.meta.id.clone()),
+        trim::Entry::new(clip.clone(), Instant::now()),
+    );
+    Ok(seconds)
+}
+
+/// Brings back the original of a clip trimmed in the last 10 seconds.
+#[tauri::command]
+pub fn undo_trim(state: St, game_id: String, id: String) -> bool {
+    let key: ClipKey = (game_id, id);
+    let Some(entry) = lock(&state.trims).take_undo(&key, Instant::now()) else {
+        return false;
+    };
+    let _g = lock(&state.io);
+    match trim::restore(&entry.clip.video(), &entry.orig()) {
+        Ok(()) => {
+            if let Err(e) = clips::set_duration(&entry.clip, entry.old_duration()) {
+                tracing::warn!("could not restore the duration: {e:#}");
+            }
+            true
+        }
+        Err(e) => {
+            tracing::warn!("could not undo the trim: {e}");
+            lock(&state.trims).arm(key, entry);
+            false
+        }
     }
 }

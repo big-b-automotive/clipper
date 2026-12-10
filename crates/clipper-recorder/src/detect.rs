@@ -269,28 +269,6 @@ pub fn session_blocked(ignored: &[String], exe: &str) -> bool {
     listed(ignored, exe)
 }
 
-/// Lowercase, filename-safe id from an executable stem.
-pub fn game_id(stem: &str) -> String {
-    let id: String = stem
-        .trim()
-        .to_lowercase()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(64)
-        .collect();
-    if id.chars().all(|c| c == '_') {
-        "game".into()
-    } else {
-        id
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,16 +501,5 @@ mod tests {
             &facts("a.exe", "c:\\steamapps\\common\\a.exe")
         ));
         assert!(wants_modules(&l, &facts("a.exe", "c:\\stuff\\a.exe")));
-    }
-
-    #[test]
-    fn ids_are_sanitized() {
-        assert_eq!(game_id("Hades II"), "hades_ii");
-        assert_eq!(game_id("..."), "game");
-        assert_eq!(game_id("a/b\\c"), "a_b_c");
-        assert_eq!(
-            game_id("VALORANT-Win64-Shipping"),
-            "valorant-win64-shipping"
-        );
     }
 }

@@ -7,15 +7,16 @@ const KEYS = [
     ['Del', 'Delete (you can undo for 5 seconds)'],
     ['J / K', 'Previous / next clip'],
     ['Esc', 'Back to the library, or cancel a copy'],
+    ['/', 'Search the library'],
   ]],
   ['Trim and play', [
-    ['I / O', 'Set trim start / end at the playhead'],
+    ['I / O', 'Set trim start / end at the playhead (then press Trim)'],
     ['Left / Right', 'Skip 1 second (Shift: 5 seconds)'],
     [', / .', 'Step one frame back / forward'],
     ['M', 'Mute the preview'],
   ]],
   ['Copy', [
-    ['Ctrl + C', 'Copy for Discord (under 10 MB)'],
+    ['Ctrl + C', 'Copy for Discord (under 20 MB)'],
     ['Ctrl + Shift + C', 'Copy original quality'],
     ['1 2 3', 'Leave out Game / Chat / Mic in the copy'],
     ['Ctrl + Z', 'Undo the last delete'],

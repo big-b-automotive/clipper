@@ -27,6 +27,7 @@ pub struct ClipDto {
     pub reasons: Vec<Reason>,
     pub review: Review,
     pub title: Option<String>,
+    pub auto_kept: bool,
     pub bytes: u64,
 }
 
@@ -66,6 +67,7 @@ impl From<&Clip> for ClipDto {
             reasons: c.meta.reasons.clone(),
             review: c.meta.review,
             title: c.meta.title.clone(),
+            auto_kept: c.meta.auto_kept,
             bytes: c.bytes,
         }
     }
@@ -161,6 +163,19 @@ pub fn mark_kept(clip: &Clip) -> Result<ClipMeta> {
     Ok(before)
 }
 
+/// After a trim (or its undo) the sidecar must say how long the file is.
+pub fn set_duration(clip: &Clip, duration_s: f32) -> Result<()> {
+    update_sidecar(clip, |m| m.duration_s = duration_s)?;
+    Ok(())
+}
+
+/// Does deleting this clip tell the learner "not interesting"? Yes when the user never
+/// judged it: unreviewed, or kept only by the keep-everything setting. A clip the user
+/// kept on purpose says nothing.
+pub fn delete_is_negative(meta: &ClipMeta) -> bool {
+    meta.review == Review::Unreviewed || meta.auto_kept
+}
+
 pub fn clean_title(raw: &str) -> Option<String> {
     let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
     let cleaned: String = cleaned.trim().chars().take(80).collect();
@@ -192,6 +207,7 @@ pub mod test_util {
             reasons: vec![Reason::Mic],
             review,
             title: None,
+            auto_kept: false,
         }
     }
 
@@ -254,6 +270,32 @@ mod tests {
         let ids: Vec<_> = l.pending.iter().map(|p| p.clip.id.as_str()).collect();
         assert_eq!(ids, ["2"]);
         assert!(pending_thumbnail("../x").is_none() && pending_thumbnail("").is_none());
+    }
+
+    #[test]
+    fn only_unjudged_clips_teach_on_delete() {
+        use clipper_core::learning::Learned;
+        let mut m = meta("a", "1", 1, Review::Unreviewed);
+        assert!(delete_is_negative(&m));
+        m.review = Review::Kept;
+        assert!(!delete_is_negative(&m), "kept on purpose");
+        m.auto_kept = true;
+        assert!(delete_is_negative(&m), "kept by the setting");
+        let mut l = Learned::default();
+        l.feedback(&m, !delete_is_negative(&m));
+        assert!(l.weights("a").mic < 1.0);
+    }
+
+    #[test]
+    fn set_duration_rewrites_the_sidecar() {
+        let d = tempfile::tempdir().unwrap();
+        write_clip(d.path(), &meta("a", "1", 10, Review::Kept), 4);
+        let clip = find(d.path(), d.path(), "a", "1").unwrap();
+        set_duration(&clip, 3.5).unwrap();
+        assert_eq!(
+            find(d.path(), d.path(), "a", "1").unwrap().meta.duration_s,
+            3.5
+        );
     }
 
     #[test]

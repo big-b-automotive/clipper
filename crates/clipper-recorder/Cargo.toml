@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 clipper-core.workspace = true
+clipper-icon.workspace = true
 clipper-video.workspace = true
 clipper-audio.workspace = true
 anyhow.workspace = true
@@ -39,6 +40,9 @@ features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+[build-dependencies]
+tauri-winres = "0.3"
 
 [dev-dependencies]
 tempfile.workspace = true

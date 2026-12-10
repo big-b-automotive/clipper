@@ -45,6 +45,16 @@ impl Learned {
             *slot = (*slot + delta).clamp(MIN, MAX);
         }
     }
+    /// A game's folder (and so its id) changed: carry its weights over, unless the new id
+    /// already has some of its own.
+    pub fn rename(&mut self, old: &str, new: &str) {
+        if old == new || self.games.contains_key(new) {
+            return;
+        }
+        if let Some(w) = self.games.remove(old) {
+            self.games.insert(new.to_string(), w);
+        }
+    }
     /// Forget everything learned.
     pub fn reset(&mut self) {
         self.games.clear();
@@ -84,6 +94,7 @@ mod tests {
             reasons: reasons.to_vec(),
             review: Review::Unreviewed,
             title: None,
+            auto_kept: false,
         }
     }
 
@@ -122,6 +133,22 @@ mod tests {
         let mut l = Learned::default();
         l.feedback(&clip(&[Reason::Hotkey, Reason::Mic]), false);
         assert!(l.games.is_empty());
+    }
+
+    #[test]
+    fn rename_moves_weights_but_never_overwrites() {
+        let mut l = Learned::default();
+        l.feedback(&clip(&[Reason::Mic]), true);
+        l.rename("g", "New Name");
+        assert!(l.weights("New Name").mic > 1.0);
+        assert_eq!(l.weights("g"), Weights::default());
+        // The new id already learned something: keep it.
+        l.feedback(&clip(&[Reason::Chat]), true);
+        l.rename("g", "New Name");
+        let w = l.weights("New Name");
+        assert!(w.mic > 1.0 && w.chat == 1.0);
+        l.rename("missing", "x");
+        assert!(!l.games.contains_key("x"));
     }
 
     #[test]

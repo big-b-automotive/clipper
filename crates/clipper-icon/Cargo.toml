@@ -1,0 +1,18 @@
+[package]
+name = "clipper-icon"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+png = "0.18"
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]

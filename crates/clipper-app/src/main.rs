@@ -11,6 +11,7 @@ mod pending;
 mod protocol;
 mod recorder;
 mod settings;
+mod trim;
 
 use commands::AppState;
 use std::{
@@ -61,6 +62,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let state = Arc::new(AppState {
         pending: Mutex::new(pending::PendingDeletes::default()),
+        trims: Mutex::new(trim::Trims::default()),
         io: Mutex::new(()),
         jobs: Mutex::new(Default::default()),
         next_job: AtomicU64::new(1),
@@ -82,7 +84,13 @@ fn main() {
             let cache = cache.clone();
             // File reads must not block the webview thread.
             std::thread::spawn(move || {
-                let resp = match protocol::parse_path(request.uri().path())
+                let path = request.uri().path();
+                // Icons never touch the clip scan.
+                if let Some(icon) = protocol::parse_icon(path) {
+                    responder.respond(protocol::serve_icon(&icon));
+                    return;
+                }
+                let resp = match protocol::parse_path(path)
                     .map(|(g, id, kind)| (cache.find(&g, &id), id, kind))
                 {
                     Some((Some(clip), _, kind)) => {
@@ -103,12 +111,16 @@ fn main() {
                 && let Ok(h) = w.hwnd()
             {
                 chrome::tint_title_bar(h.0 as isize);
+                chrome::set_icons(h.0 as isize);
             }
             // Also done by the recorder, which may not be running.
-            clipper_core::library::tidy(
+            // Before tidy: an original left by a cut-short trim must be back in place, or its
+            // clip would look deleted.
+            trim::recover(&clipper_core::paths::clips_dir());
+            commands::rename_learned(&clipper_core::library::tidy(
                 &clipper_core::paths::clips_dir(),
                 &clipper_core::paths::meta_dir(),
-            );
+            ));
             export::cleanup_old(
                 &export::exports_root(),
                 Duration::from_secs(86_400),
@@ -150,6 +162,8 @@ fn main() {
             commands::initial_review,
             commands::export_clip,
             commands::cancel_export,
+            commands::trim_clip,
+            commands::undo_trim,
         ])
         .build(tauri::generate_context!());
 

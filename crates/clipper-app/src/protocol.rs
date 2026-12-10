@@ -1,7 +1,10 @@
 //! The `clip://` scheme (served as http://clip.localhost on Windows): thumbnails and video
 //! with HTTP Range support, so the `<video>` element can seek without loading the file.
 
-use clipper_core::library::{self, Clip};
+use clipper_core::{
+    icons,
+    library::{self, Clip},
+};
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
@@ -54,6 +57,61 @@ pub fn parse_path(path: &str) -> Option<(String, String, Kind)> {
     }
     let id = file.strip_suffix(".jpg")?;
     Some((game, id.to_string(), Kind::Thumb))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Icon {
+    Game(String),
+    App(String),
+}
+
+/// `/.icons/game/<game_id>.png` or `/.icons/app/<exe>.png`. The name is untrusted: it must be
+/// a plain file name once decoded, or the route does not exist.
+pub fn parse_icon(path: &str) -> Option<Icon> {
+    let mut parts = path.trim_start_matches('/').split('/');
+    if parts.next()? != ".icons" {
+        return None;
+    }
+    let kind = parts.next()?;
+    let file = percent_decode(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let name = file.strip_suffix(".png")?;
+    if !icons::valid_name(name) {
+        return None;
+    }
+    match kind {
+        "game" => Some(Icon::Game(name.to_string())),
+        "app" => Some(Icon::App(name.to_string())),
+        _ => None,
+    }
+}
+
+/// Icons are a few KB; refuse anything absurd rather than read it whole.
+const MAX_ICON: u64 = 1 << 20;
+
+pub fn serve_icon(icon: &Icon) -> Response<Vec<u8>> {
+    icon_response(match icon {
+        Icon::Game(n) => icons::game_icon(n),
+        Icon::App(n) => icons::app_icon(n),
+    })
+}
+
+fn icon_response(path: Option<std::path::PathBuf>) -> Response<Vec<u8>> {
+    let body = path
+        .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= MAX_ICON))
+        .and_then(|p| std::fs::read(p).ok());
+    let Some(body) = body else {
+        return empty(StatusCode::NOT_FOUND);
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "image/png")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::CACHE_CONTROL, "private, max-age=300")
+        .body(body)
+        .unwrap_or_default()
 }
 
 /// Single ranges only; multi-range requests fall back to the whole file.
@@ -170,6 +228,62 @@ mod tests {
         assert_eq!(
             parse_path("/a/..%5Cx.mp4").map(|p| p.1),
             Some("..\\x".into())
+        );
+    }
+
+    #[test]
+    fn icon_routes_accept_plain_names_only() {
+        assert_eq!(
+            parse_icon("/.icons/game/Yakuza%20Kiwami%202.png"),
+            Some(Icon::Game("Yakuza Kiwami 2".into()))
+        );
+        assert_eq!(
+            parse_icon("/.icons/app/halo.exe.png"),
+            Some(Icon::App("halo.exe".into()))
+        );
+        for bad in [
+            "/.icons/game/..%2F..%2Fconfig.png",
+            "/.icons/game/..%5Cx.png",
+            "/.icons/game/%2E%2E.png",
+            "/.icons/game/...png",
+            "/.icons/game/.png",
+            "/.icons/game/c%3Ax.png",
+            "/.icons/game/a%00b.png",
+            "/.icons/game/a%0Ab.png",
+            "/.icons/game/CON.png",
+            "/.icons/game/a/b.png",
+            "/.icons/game/x.jpg",
+            "/.icons/other/x.png",
+            "/.icons/game",
+            "/.icons/game/%zz.png",
+            "/.icons/game/%ff.png",
+            "/x/game/a.png",
+            "/.icons/../game/a.png",
+        ] {
+            assert_eq!(parse_icon(bad), None, "{bad}");
+        }
+        // Never mistaken for a clip.
+        assert!(parse_path("/.icons/game/a.png").is_none());
+    }
+
+    #[test]
+    fn unknown_icons_are_404_and_known_ones_cacheable() {
+        let r = serve_icon(&Icon::Game("zz no such game zz".into()));
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.png");
+        std::fs::write(&p, b"png").unwrap();
+        let r = icon_response(Some(p));
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers()[header::CONTENT_TYPE], "image/png");
+        assert_eq!(r.headers()[header::CACHE_CONTROL], "private, max-age=300");
+        assert_eq!(
+            icon_response(Some(d.path().to_path_buf())).status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            serve_icon(&Icon::App("..\\x.exe".into())).status(),
+            StatusCode::NOT_FOUND
         );
     }
 

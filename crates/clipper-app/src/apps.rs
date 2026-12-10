@@ -1,8 +1,12 @@
 //! Open apps the user can add as games, and the file picker for ones that are not running.
 
-use clipper_core::config::Config;
+use clipper_core::{config::Config, icons};
 use serde::Serialize;
-use std::{collections::HashSet, ffi::c_void, path::Path};
+use std::{
+    collections::HashSet,
+    ffi::c_void,
+    path::{Path, PathBuf},
+};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HWND, LPARAM},
@@ -85,19 +89,50 @@ pub fn set_game(cfg: &mut Config, exe: &str, on: bool) {
     }
 }
 
+/// Running apps. Also caches the icon of each one that has none yet, which is quick (a
+/// few milliseconds each, once), so callers run this off the UI thread.
 pub fn open_apps(games: &[String]) -> Vec<OpenApp> {
-    let mut found: Vec<(String, String)> = Vec::new();
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
     // SAFETY: the callback only runs during this call, while `found` is alive and unaliased.
     unsafe {
         let _ = EnumWindows(Some(visit), LPARAM(&raw mut found as isize));
     }
-    pick(found, games)
+    let named = found
+        .iter()
+        .filter_map(|(t, p)| Some((t.clone(), p.file_name()?.to_str()?.to_string())))
+        .collect();
+    let apps = pick(named, games);
+    for app in &apps {
+        if let Some((_, path)) = found.iter().find(|(_, p)| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(&app.exe))
+        }) {
+            cache_icon(&app.exe, path);
+        }
+    }
+    apps
+}
+
+/// Best effort: a missing icon only means a placeholder in the list.
+pub fn cache_icon(exe: &str, path: &Path) {
+    let Some(target) = icons::app_icon(exe) else {
+        return;
+    };
+    if icons::fresh(&target) {
+        return;
+    }
+    if let Some(png) = clipper_icon::png_from_exe(path)
+        && let Err(e) = icons::write(&target, &png)
+    {
+        tracing::warn!("could not cache {}: {e}", target.display());
+    }
 }
 
 unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
     // SAFETY: `lparam` is the Vec passed by `open_apps`; buffers are valid for their lengths.
     unsafe {
-        let found = &mut *(lparam.0 as *mut Vec<(String, String)>);
+        let found = &mut *(lparam.0 as *mut Vec<(String, PathBuf)>);
         if let Some(w) = describe(hwnd) {
             found.push(w);
         }
@@ -105,7 +140,7 @@ unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
     true.into()
 }
 
-unsafe fn describe(hwnd: HWND) -> Option<(String, String)> {
+unsafe fn describe(hwnd: HWND) -> Option<(String, PathBuf)> {
     // SAFETY: plain queries on a window handle; stale handles only make them fail.
     unsafe {
         if !IsWindowVisible(hwnd).as_bool()
@@ -130,11 +165,11 @@ unsafe fn describe(hwnd: HWND) -> Option<(String, String)> {
         let title = String::from_utf16_lossy(&buf[..n]);
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        Some((title, exe_name(pid)?))
+        Some((title, exe_path(pid)?))
     }
 }
 
-fn exe_name(pid: u32) -> Option<String> {
+fn exe_path(pid: u32) -> Option<PathBuf> {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: the handle is closed here; `len` is the buffer's length.
@@ -145,8 +180,9 @@ fn exe_name(pid: u32) -> Option<String> {
         let _ = CloseHandle(h);
         r.ok()?;
     }
-    let path = String::from_utf16_lossy(&buf[..len as usize]);
-    Some(Path::new(&path).file_name()?.to_str()?.to_string())
+    Some(PathBuf::from(String::from_utf16_lossy(
+        &buf[..len as usize],
+    )))
 }
 
 /// Blocks until the user picks a program (its file name) or cancels.
@@ -170,8 +206,10 @@ pub fn browse(owner: isize) -> Option<String> {
         return None;
     }
     let end = file.iter().position(|&c| c == 0).unwrap_or(file.len());
-    let path = String::from_utf16_lossy(&file[..end]);
-    Some(Path::new(&path).file_name()?.to_str()?.to_lowercase())
+    let path = PathBuf::from(String::from_utf16_lossy(&file[..end]));
+    let exe = path.file_name()?.to_str()?.to_lowercase();
+    cache_icon(&exe, &path);
+    Some(exe)
 }
 
 #[cfg(test)]

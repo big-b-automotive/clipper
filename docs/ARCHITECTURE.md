@@ -10,6 +10,7 @@ They share only files. Writers use temp file + rename. Readers poll modification
 | Crate | Owns | Windows APIs |
 |---|---|---|
 | `clipper-core` | Types, config, library, ring buffer, detector, learning, dev log | No |
+| `clipper-icon` | Program icon to PNG | Yes |
 | `clipper-video` | Window capture, H.264 encoding, video features | Yes |
 | `clipper-audio` | Per-process capture, categories, audio features, keyword spotting | Yes |
 | `clipper-recorder` | Session lifecycle, saving, tray, hotkeys, toast, sound | Yes |
@@ -25,9 +26,16 @@ Root is `CLIPPER_HOME` if set (both trees under it), otherwise as below.
 | `%APPDATA%\Clipper\status.json` | recorder | `Status`, every 2 s |
 | `%APPDATA%\Clipper\devlogs\*.jsonl` | recorder | developer logs |
 | `%APPDATA%\Clipper\models\kws\` | user | keyword model |
-| `%USERPROFILE%\Videos\Clipper\<game>\<id>.mp4` | recorder | clip |
+| `%USERPROFILE%\Videos\Clipper\<game_id>\<id>.mp4` | recorder | clip; the app replaces it when trimming |
 | `%APPDATA%\Clipper\clips\<game_id>\<id>.json` | recorder creates, app updates | `ClipMeta` |
 | `%APPDATA%\Clipper\pending\<id>.jpg` | recorder | preview of a clip still being saved |
+| `%APPDATA%\Clipper\icons\game\<game_id>.png`, `icons\app\<exe>.png` | recorder, app | cached program icons, refreshed after 7 days |
+
+`game_id` is the game's name made safe as a folder name (`library::folder_name`, case and spaces kept) and always equals `folder_name(game_name)`. The recorder picks the name from the window title (for shared hosts such as `hl2.exe`), the Steam or Epic manifest, the exe's product name, or the file name. `library::tidy` moves clips whose folder no longer matches; callers then move learned weights with `Learned::rename`. Tidy takes a lock file in the metadata folder, so the recorder and the app never run it at once.
+
+The app serves icons at `http://clip.localhost/.icons/game/<game_id>.png` and `.icons/app/<exe>.png` (plain file names only, else 404).
+
+Trimming re-encodes into `<id>.mp4.part`, then renames the original to `<id>.mp4.orig` and the part to `<id>.mp4`. The original stays for 10 s for undo, then goes to the Recycle Bin. At startup the app restores an `.orig` whose mp4 is missing, before tidy, and tidy counts an `.orig` as the video.
 
 The metadata is written after the mp4, so its presence means the clip is complete. The thumbnail is the mp4's cover image. `library::tidy` drops metadata whose video is gone and moves files left by older versions. Clips still being recorded or saved are listed in `status.json` under the id the finished clip will have.
 
@@ -47,3 +55,7 @@ All timestamps are `i64` microseconds from `clipper_core::clock::now_us()`, shar
 
 ## Contracts
 The public signatures in each crate's `lib.rs` are the contract between modules. Change them only together with every caller.
+
+## Logo
+
+`design/logo.afdesign` is the source and `crates/clipper-app/ui/img/logo.svg` its export, which the app shows directly. After changing it, run `design/make-icons.mjs` to rebuild the `.ico` files of both programs and the tray.

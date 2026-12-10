@@ -3,6 +3,7 @@
 
 use crate::{
     detect::{self, Lists},
+    icons, names,
     saver::{self, SaveJob, Saver, TRACK_ORDER, audio_window},
     shared::{
         Event, Hotkeys, IconState, Shared, ToastKind, ToastReq, TrayInfo, WM_HOTKEYS_CHANGED,
@@ -17,7 +18,8 @@ use clipper_core::{
     detector::{Action, Detector},
     devlog::{DevLog, Entry},
     learning::Learned,
-    library, paths,
+    library::{self, Review},
+    paths,
     status::{PendingClip, Status},
     types::{AudioFeat, ClipRequest, FeatureFrame, PhraseRole, Track, VideoFeat},
 };
@@ -138,6 +140,7 @@ struct Session {
     id: String,
     submitted: u32,
     finished: u32,
+    /// Saved clips that await review.
     ok: u32,
     ended: bool,
     rec: Option<Rec>,
@@ -404,6 +407,7 @@ impl Session {
             req,
             video: chunks,
             audio: Default::default(),
+            auto_keep: ctx.cfg.auto_keep,
         };
         // Counted now so a session that ends meanwhile still waits for this clip.
         self.submitted += 1;
@@ -561,7 +565,16 @@ fn spawn_cleanup(cfg: Config) {
         .name("clipper-cleanup".into())
         .spawn(move || {
             let (root, meta) = (paths::clips_dir(), paths::meta_dir());
-            library::tidy(&root, &meta);
+            let moved = library::tidy(&root, &meta);
+            if !moved.is_empty() {
+                let mut learned = Learned::load();
+                for (old, new) in &moved {
+                    learned.rename(old, new);
+                }
+                if let Err(e) = learned.save() {
+                    tracing::warn!("could not move learned weights: {e:#}");
+                }
+            }
             let clips = library::scan(&root, &meta);
             if let Some(ffmpeg) = find_ffmpeg() {
                 for c in &clips {
@@ -760,7 +773,8 @@ impl Worker {
                     .find(|s| s.id == game && s.finished < s.submitted);
                 if let Some(s) = found {
                     s.finished += 1;
-                    if r.is_ok() {
+                    // Only clips waiting for a review are worth opening the window for.
+                    if r.as_ref().is_ok_and(|m| m.review == Review::Unreviewed) {
                         s.ok += 1;
                     }
                 }
@@ -896,15 +910,27 @@ impl Worker {
         let proc = winutil::Process::open(pid)?;
         let stem = path.file_stem()?.to_string_lossy().into_owned();
         let exe = path.file_name()?.to_string_lossy().to_lowercase();
-        let name = winutil::display_name(&path).unwrap_or_else(|| stem.clone());
-        tracing::info!("game detected: {name} ({stem}, pid {pid})");
+        let program_data = std::env::var_os("ProgramData").map(PathBuf::from);
+        let title = winutil::window_title(hwnd);
+        let name = names::resolve(
+            &names::Probe {
+                exe: &exe,
+                path: &path,
+                title: &title,
+                program_data,
+            },
+            || winutil::display_name(&path),
+        );
+        let id = library::folder_name(&name);
+        tracing::info!("game detected: {name} ({stem}, pid {pid}) -> {id}");
+        icons::cache(id.clone(), exe.clone(), path.clone());
         Some(Session {
             pid,
             exe,
             proc,
             hwnd,
             name,
-            id: detect::game_id(&stem),
+            id,
             submitted: 0,
             finished: 0,
             ok: 0,
@@ -1074,7 +1100,7 @@ impl Worker {
             Some(_) => None,
             None => self.sessions.iter().rfind(|s| !s.ended),
         }
-        .map(|s| s.name.clone());
+        .map(|s| (s.name.clone(), s.id.clone()));
         let pending = self
             .sessions
             .iter()
@@ -1082,7 +1108,9 @@ impl Worker {
             .chain(self.ctx.saving.iter().cloned())
             .collect();
         let status = Status {
-            background,
+            background: background.as_ref().map(|b| b.0.clone()),
+            background_id: background.map(|b| b.1),
+            recording_id: active.map(|s| s.id.clone()),
             pending,
             updated_unix: unix_now(),
             recording: active.map(|s| s.name.clone()),

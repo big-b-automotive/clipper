@@ -2,7 +2,7 @@
 import { api } from './api.js';
 import { refreshConfig } from './store.js';
 import { toast } from './toast.js';
-import { h, icon, clear } from './util.js';
+import { h, icon, clear, appIcon } from './util.js';
 
 export function createAddGame({ onChange }) {
   const button = h('button', {
@@ -54,7 +54,7 @@ export function createAddGame({ onChange }) {
     const el = h('button', {
       class: 'add-item', type: 'button', role: 'menuitemcheckbox', tabindex: '-1', title: a.title,
       onclick: () => { close(true); set(a.exe, a.title, !a.added); },
-    }, h('span', { class: 'names' }, h('span', { text: a.title }), h('span', { class: 'exe', text: a.added ? `${a.exe}, added` : a.exe })),
+    }, appIcon(a.exe, 22), h('span', { class: 'names' }, h('span', { text: a.title }), h('span', { class: 'exe', text: a.added ? `${a.exe}, added` : a.exe })),
     icon(a.added ? 'check' : 'plus', 15));
     el.setAttribute('aria-checked', String(a.added));
     return el;

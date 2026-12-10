@@ -23,3 +23,47 @@ pub fn tint_title_bar(hwnd: isize) {
         }
     }
 }
+
+/// Gives the window the logo at the exact sizes Windows draws it. Tauri sets one size only,
+/// which the taskbar would scale.
+#[allow(unsafe_code)]
+pub fn set_icons(hwnd: isize) {
+    use windows::{
+        Win32::{
+            Foundation::{HWND, LPARAM, WPARAM},
+            System::LibraryLoader::GetModuleHandleW,
+            UI::WindowsAndMessaging::{
+                GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW,
+                SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON,
+            },
+        },
+        core::PCWSTR,
+    };
+    // SAFETY: our own window and module; the icons live as long as the window, which is the
+    // whole run.
+    unsafe {
+        let Ok(inst) = GetModuleHandleW(None) else {
+            return;
+        };
+        for (kind, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let size = GetSystemMetrics(metric);
+            // 32512 is the id tauri-build gives the program icon.
+            let id = PCWSTR(32512usize as *const u16);
+            if let Ok(icon) = LoadImageW(
+                Some(inst.into()),
+                id,
+                IMAGE_ICON,
+                size,
+                size,
+                LR_DEFAULTCOLOR,
+            ) {
+                SendMessageW(
+                    HWND(hwnd as *mut _),
+                    WM_SETICON,
+                    Some(WPARAM(kind as usize)),
+                    Some(LPARAM(icon.0 as isize)),
+                );
+            }
+        }
+    }
+}

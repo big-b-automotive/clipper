@@ -2,7 +2,7 @@ import { createSelect } from './select.js';
 import { api } from './api.js';
 import { store, refreshConfig } from './store.js';
 import { toast } from './toast.js';
-import { h, icon, clear, vkFromCode, hotkeyLabel } from './util.js';
+import { h, icon, clear, vkFromCode, hotkeyLabel, appIcon } from './util.js';
 
 const ROLES = { heads_up: 'Heads-up', clip_it: 'Clip it' };
 
@@ -107,6 +107,7 @@ export function createSettings() {
     const draw = () => {
       clear(wrap).append(
         h('ul', { class: 'tags' }, cfg()[key].map((v) => h('li', { class: 'tag' },
+          appIcon(v, 16),
           h('span', { text: v }),
           h('button', {
             class: 'tag-x', type: 'button', 'aria-label': `Remove ${v}`,
@@ -229,6 +230,8 @@ export function createSettings() {
         section('Storage', null,
           row('Library size limit', 'Oldest low-scoring unreviewed clips go first when it fills. Kept clips are never removed. 0 means no limit.',
             numberInput('cap', 'library_cap_gb', { min: 0, max: 10000, step: 1, unit: 'GB' }), 'cap'),
+          row('Keep clips automatically', 'New clips are kept without review. This does not teach Clipper anything. Kept clips are never removed automatically, so the library can grow past its limit.',
+            sw('autokeep', 'auto_keep'), 'autokeep'),
           row('Delete unreviewed clips after', 'Kept clips stay. 0 means never.',
             numberInput('exp', 'expire_days', { min: 0, max: 3650, step: 1, unit: 'days' }), 'exp')),
 

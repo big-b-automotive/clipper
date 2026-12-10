@@ -61,7 +61,9 @@ const ICONS = {
   record: { d: 'M12 7.5a4.5 4.5 0 100 9 4.5 4.5 0 000-9z', fill: true },
   keyboard: { d: 'M3.5 6.5h17v11h-17zM7 10h.01M10 10h.01M13 10h.01M16 10h.01M7.5 14h9' },
   film: { d: 'M4 4.5h16v15H4zM8 4.5v15M16 4.5v15M4 9h4M4 15h4M16 9h4M16 15h4' },
-  bracket: { d: 'M9 5H6v14h3M15 5h3v14h-3' },
+  search: { d: 'M10.5 4a6.5 6.5 0 100 13 6.5 6.5 0 000-13zM15.3 15.3L20 20' },
+  more: { d: 'M12 4.4a1.7 1.7 0 100 3.4 1.7 1.7 0 000-3.4zM12 10.3a1.7 1.7 0 100 3.4 1.7 1.7 0 000-3.4zM12 16.2a1.7 1.7 0 100 3.4 1.7 1.7 0 000-3.4z', fill: true },
+  edit: { d: 'M5 19l.8-3.8L16.4 4.6a1.8 1.8 0 012.5 0l.5.5a1.8 1.8 0 010 2.5L8.8 18.2zM14.6 6.4l3 3' },
 };
 
 export function icon(name, size = 18) {
@@ -125,22 +127,39 @@ export function dayLabel(unix, now = new Date()) {
   });
 }
 
-export const REASONS = {
-  mic: 'You reacted',
-  chat: 'Friends reacted',
-  game_audio: 'Game got loud',
-  visual: 'Big visual change',
-  phrase: 'Phrase',
-  hotkey: 'Hotkey',
-};
-
 export function clipTitle(c) {
   return c.title || `${c.game_name} at ${clockTime(c.created_unix)}`;
 }
 
 const base = 'http://clip.localhost';
-export const videoUrl = (c) => `${base}/${encodeURIComponent(c.game_id)}/${encodeURIComponent(c.id)}.mp4`;
-export const thumbUrl = (c) => `${base}/${encodeURIComponent(c.game_id)}/${encodeURIComponent(c.id)}.jpg`;
+// The size is a cache buster: trimming rewrites the file. Pending clips have no size yet.
+const stamp = (c) => (c.bytes ? `?v=${c.bytes}` : '');
+export const videoUrl = (c) => `${base}/${encodeURIComponent(c.game_id)}/${encodeURIComponent(c.id)}.mp4${stamp(c)}`;
+export const thumbUrl = (c) => `${base}/${encodeURIComponent(c.game_id)}/${encodeURIComponent(c.id)}.jpg${stamp(c)}`;
+
+// Program and game icons. The library re-renders every time the poll sees a change, so what is
+// known about each URL is remembered: no flicker for icons that loaded, and a missing one is not
+// requested again on every render (it is retried after a while, as the recorder may find it later).
+const FAIL_MS = 30000;
+const failed = new Map();
+const loaded = new Set();
+
+function iconImage(url, size) {
+  const box = h('span', { class: 'gicon', 'aria-hidden': 'true' }, icon('game', Math.round(size * 0.85)));
+  box.style.width = `${size}px`;
+  box.style.height = `${size}px`;
+  if (loaded.has(url)) box.classList.add('ok');
+  const t = failed.get(url);
+  if (t && Date.now() - t < FAIL_MS) return box;
+  const img = h('img', { src: url, alt: '', draggable: 'false' });
+  img.addEventListener('load', () => { loaded.add(url); failed.delete(url); box.classList.add('ok'); });
+  img.addEventListener('error', () => { failed.set(url, Date.now()); loaded.delete(url); img.remove(); box.classList.remove('ok'); });
+  box.append(img);
+  return box;
+}
+
+export const gameIcon = (gameId, size = 16) => iconImage(`${base}/.icons/game/${encodeURIComponent(gameId)}.png`, size);
+export const appIcon = (exe, size = 16) => iconImage(`${base}/.icons/app/${encodeURIComponent(String(exe).toLowerCase())}.png`, size);
 
 export const keyOf = (c) => `${c.game_id}/${c.id}`;
 

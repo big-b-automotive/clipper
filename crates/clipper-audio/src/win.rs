@@ -150,6 +150,9 @@ mod tests {
             x = x.wrapping_add(i * i);
         }
         assert!(x != 1);
+        // The clock ticks every ~16 ms, so a fresh process still reads 0: burn some time first.
+        let start = std::time::Instant::now();
+        while process_cpu_seconds() <= 0.0 && start.elapsed().as_secs() < 10 {}
         assert!(process_cpu_seconds() > 0.0);
     }
 }

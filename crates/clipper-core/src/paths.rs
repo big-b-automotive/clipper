@@ -36,6 +36,10 @@ pub fn meta_dir() -> PathBuf {
 pub fn pending_dir() -> PathBuf {
     data_dir().join("pending")
 }
+/// Cached program icons as PNG: `game/<game_id>.png` and `app/<lowercase exe>.png`.
+pub fn icons_dir() -> PathBuf {
+    data_dir().join("icons")
+}
 pub fn devlog_dir() -> PathBuf {
     data_dir().join("devlogs")
 }

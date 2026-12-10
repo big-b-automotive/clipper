@@ -10,16 +10,10 @@ use crate::{
 };
 use anyhow::Context;
 use clipper_core::config::Hotkey;
-use std::{
-    cell::RefCell, ffi::c_void, os::windows::process::CommandExt, process::Command, sync::Arc,
-};
+use std::{cell::RefCell, os::windows::process::CommandExt, process::Command, sync::Arc};
 use windows::{
     Win32::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM},
-        Graphics::Gdi::{
-            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
-            DeleteObject, GetDC, ReleaseDC,
-        },
         System::{
             LibraryLoader::GetModuleHandleW,
             Registry::{
@@ -37,10 +31,10 @@ use windows::{
                 Shell_NotifyIconW,
             },
             WindowsAndMessaging::{
-                AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-                DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos,
-                GetMessageW, GetSystemMetrics, HICON, ICONINFO, MF_CHECKED, MF_SEPARATOR,
-                MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+                AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+                DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
+                GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MF_CHECKED,
+                MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
                 RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN,
                 TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_DESTROY,
                 WM_HOTKEY, WM_LBUTTONDBLCLK, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW,
@@ -77,99 +71,33 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// RGBA colour per tray state: recording is red, paused amber, idle grey.
-fn state_color(s: IconState) -> [f32; 3] {
-    match s {
-        IconState::Recording => [1.0, 0.30, 0.43],
-        IconState::Paused => [0.90, 0.66, 0.24],
-        IconState::Idle => [0.56, 0.56, 0.64],
+/// Resource ids given in `build.rs`.
+fn icon_id(state: IconState) -> u16 {
+    match state {
+        IconState::Idle => 1,
+        IconState::Recording => 2,
+        IconState::Paused => 3,
     }
 }
 
-/// BGRA pixels, antialiased by 4x4 supersampling: a dark rounded square with a ring and dot.
-pub fn icon_pixels(size: u32, state: IconState) -> Vec<u8> {
-    let c = state_color(state);
-    let n = 4;
-    let mut out = Vec::with_capacity((size * size * 4) as usize);
-    for py in 0..size {
-        for px in 0..size {
-            let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-            for sy in 0..n {
-                for sx in 0..n {
-                    let x = (px as f32 + (sx as f32 + 0.5) / n as f32) / size as f32 - 0.5;
-                    let y = (py as f32 + (sy as f32 + 0.5) / n as f32) / size as f32 - 0.5;
-                    // Rounded square, half-size 0.5, corner radius 0.2.
-                    let qx = x.abs() - 0.3;
-                    let qy = y.abs() - 0.3;
-                    let box_d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - 0.2;
-                    if box_d > 0.0 {
-                        continue;
-                    }
-                    let rad = x.hypot(y);
-                    let ring = (rad - 0.31).abs() < 0.055;
-                    let dot = rad < 0.15;
-                    let (pr, pg, pb) = if ring || dot {
-                        (c[0], c[1], c[2])
-                    } else {
-                        (0.10, 0.10, 0.14)
-                    };
-                    r += pr;
-                    g += pg;
-                    b += pb;
-                    a += 1.0;
-                }
-            }
-            let total = (n * n) as f32;
-            // Premultiplied is what CreateIconIndirect expects for 32-bit colour bitmaps.
-            out.extend_from_slice(&[
-                (b / total * 255.0) as u8,
-                (g / total * 255.0) as u8,
-                (r / total * 255.0) as u8,
-                (a / total * 255.0) as u8,
-            ]);
-        }
-    }
-    out
-}
-
-fn make_icon(size: u32, state: IconState) -> Option<HICON> {
-    let px = icon_pixels(size, state);
-    let bi = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: size as i32,
-            biHeight: -(size as i32),
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
+fn load_icon(inst: HINSTANCE, size: i32, state: IconState) -> HICON {
+    // SAFETY: an integer resource id; the icon is ours and destroyed on exit.
+    let icon = unsafe {
+        LoadImageW(
+            Some(inst),
+            PCWSTR(icon_id(state) as usize as *const u16),
+            IMAGE_ICON,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        )
     };
-    // SAFETY: the DIB is sized for `px`; bitmaps are deleted after the icon copies them.
-    unsafe {
-        let dc = GetDC(None);
-        let mut bits: *mut c_void = std::ptr::null_mut();
-        let color = CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0).ok();
-        ReleaseDC(None, dc);
-        let color = color?;
-        if bits.is_null() {
-            let _ = DeleteObject(color.into());
-            return None;
+    match icon {
+        Ok(h) => HICON(h.0),
+        Err(e) => {
+            tracing::warn!("could not load the {state:?} icon: {e}");
+            HICON::default()
         }
-        std::ptr::copy_nonoverlapping(px.as_ptr(), bits.cast::<u8>(), px.len());
-        let mask = CreateBitmap(size as i32, size as i32, 1, 1, None);
-        let info = ICONINFO {
-            fIcon: true.into(),
-            xHotspot: 0,
-            yHotspot: 0,
-            hbmMask: mask,
-            hbmColor: color,
-        };
-        let icon = CreateIconIndirect(&info).ok();
-        let _ = DeleteObject(color.into());
-        let _ = DeleteObject(mask.into());
-        icon
     }
 }
 
@@ -482,8 +410,8 @@ pub fn run(shared: Arc<Shared>, start_worker: impl FnOnce()) -> anyhow::Result<(
         .context("create window")?;
         shared.set_main(hwnd.0 as isize);
 
-        let size = GetSystemMetrics(SM_CXSMICON).max(16) as u32;
-        let icon = |s| make_icon(size, s).unwrap_or_default();
+        let size = GetSystemMetrics(SM_CXSMICON).max(16);
+        let icon = |s| load_icon(inst, size, s);
         let icons = [
             icon(IconState::Idle),
             icon(IconState::Recording),
@@ -526,21 +454,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn icon_has_transparent_corners_and_coloured_centre() {
-        let px = icon_pixels(32, IconState::Recording);
-        assert_eq!(px.len(), 32 * 32 * 4);
-        assert_eq!(px[3], 0, "corner is transparent");
-        let c = (16 * 32 + 16) * 4;
-        // Centre dot is the recording red: red channel dominates.
-        assert!(px[c + 2] > 200 && px[c] < 160);
-        assert_eq!(px[c + 3], 255);
-    }
-
-    #[test]
-    fn states_differ() {
-        assert_ne!(
-            icon_pixels(16, IconState::Idle),
-            icon_pixels(16, IconState::Paused)
-        );
+    fn every_icon_is_embedded() {
+        // SAFETY: handle of the running program.
+        let inst = unsafe { GetModuleHandleW(None) }.unwrap();
+        for state in [IconState::Idle, IconState::Recording, IconState::Paused] {
+            assert!(!load_icon(inst.into(), 16, state).is_invalid());
+        }
     }
 }

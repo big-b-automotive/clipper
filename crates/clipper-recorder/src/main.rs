@@ -6,7 +6,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod detect;
+mod icons;
 mod log;
+mod names;
 mod saver;
 mod shared;
 mod sound;

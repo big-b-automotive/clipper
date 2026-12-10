@@ -1,20 +1,31 @@
 // A dropdown that matches the rest of the app, with the keyboard behavior of a native one.
 import { h, icon } from './util.js';
 
-/** `options` is [[value, label], ...]. Returns the button plus `value` and `setOptions`. */
+/**
+ * `options` is [[value, label, makeIcon?], ...]; `makeIcon()` returns a fresh element (a game's
+ * icon, say) shown before the label. Returns the button plus `value` and `setOptions`.
+ */
 export function createSelect({ label, options, value, onChange = () => {} }) {
   const text = h('span', { class: 'select-text' });
+  const lead = h('span', { class: 'select-lead', hidden: true });
   const button = h('button', {
     class: 'select', type: 'button', 'aria-haspopup': 'listbox', 'aria-expanded': 'false',
     onclick: () => (menu ? close() : open()),
-  }, text, icon('down', 14));
+  }, lead, text, icon('down', 14));
+  let shown = null; // what the button currently displays, so a refresh that changes nothing leaves it alone
   let menu = null;
   let typed = '';
   let typedAt = 0;
 
   function sync() {
-    text.textContent = (options.find(([v]) => v === value) || options[0] || ['', ''])[1];
-    button.setAttribute('aria-label', `${label}: ${text.textContent}`);
+    const cur = options.find(([v]) => v === value) || options[0] || ['', ''];
+    const sig = `${cur[0]}\n${cur[1]}\n${cur[2] ? 1 : 0}`;
+    if (sig === shown) return;
+    shown = sig;
+    text.textContent = cur[1];
+    lead.replaceChildren(...(cur[2] ? [cur[2]()] : []));
+    lead.hidden = !cur[2];
+    button.setAttribute('aria-label', `${label}: ${cur[1]}`);
   }
 
   function pick(v) {
@@ -27,10 +38,10 @@ export function createSelect({ label, options, value, onChange = () => {} }) {
 
   function open() {
     menu = h('div', { class: 'select-menu', role: 'listbox', 'aria-label': label },
-      options.map(([v, l]) => h('button', {
+      options.map(([v, l, mk]) => h('button', {
         class: 'select-item', type: 'button', role: 'option', tabindex: '-1',
         'aria-selected': String(v === value), onclick: () => pick(v),
-      }, h('span', { text: l, title: l }), icon('check', 15))));
+      }, mk ? mk() : null, h('span', { text: l, title: l }), icon('check', 15))));
     menu.addEventListener('keydown', onKey);
     document.body.append(menu);
     place();

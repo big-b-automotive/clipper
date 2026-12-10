@@ -4,6 +4,7 @@ pub mod clock;
 pub mod config;
 pub mod detector;
 pub mod devlog;
+pub mod icons;
 pub mod learning;
 pub mod library;
 pub mod paths;

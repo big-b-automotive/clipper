@@ -16,9 +16,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-pub const DISCORD_LIMIT: u64 = 10_000_000;
+/// Discord's free limit is 20 MB; we do not know whether that is MB or MiB, so stay under both.
+pub const DISCORD_LIMIT: u64 = 19_500_000;
 /// Aim well below the limit: rate control overshoots and the container adds overhead.
-const DISCORD_TARGET: f64 = 8_800_000.0;
+const DISCORD_TARGET: f64 = 18_000_000.0;
 const AUDIO_BPS: f64 = 96_000.0;
 const MIN_VIDEO_BPS: f64 = 120_000.0;
 /// Below this, 1080p looks like mush; 720p spends the same bits on fewer pixels.
@@ -102,7 +103,7 @@ fn audio_sel(m: Muted) -> AudioSel {
     }
 }
 
-fn fmt_secs(s: f64) -> String {
+pub(crate) fn fmt_secs(s: f64) -> String {
     format!("{s:.3}")
 }
 
@@ -368,7 +369,7 @@ impl Job {
             let _ = c.kill();
         }
     }
-    fn is_cancelled(&self) -> bool {
+    pub(crate) fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
 }
@@ -379,7 +380,7 @@ pub enum RunError {
     Failed(String),
 }
 
-fn run_ffmpeg(
+pub(crate) fn run_ffmpeg(
     job: &Job,
     ffmpeg: &Path,
     args: &[String],
@@ -532,7 +533,7 @@ pub fn run(
             }
             let _ = std::fs::remove_file(&out);
             Err(RunError::Failed(
-                "Could not get this clip under 10 MB. Try a shorter range.".into(),
+                "Could not get this clip under 20 MB. Try a shorter range.".into(),
             ))
         }
     }
@@ -632,27 +633,28 @@ mod tests {
     #[test]
     fn discord_bitrate_scales_with_length() {
         let short = discord_params(15.0, 1.0);
-        let long = discord_params(45.0, 1.0);
+        // 20 MB spread over a minute and a half leaves too little for 1080p.
+        let long = discord_params(90.0, 1.0);
         assert!(short.video_bps > long.video_bps);
         assert!(!short.scale_720 && long.scale_720);
         // The planned size stays under the limit with margin.
-        let planned = (long.video_bps as f64 + AUDIO_BPS) * 45.0 / 8.0;
+        let planned = (long.video_bps as f64 + AUDIO_BPS) * 90.0 / 8.0;
         assert!(planned < DISCORD_LIMIT as f64 * 0.95);
-        assert!(discord_params(45.0, 0.5).video_bps < long.video_bps);
+        assert!(discord_params(90.0, 0.5).video_bps < long.video_bps);
         assert!(discord_params(10_000.0, 1.0).video_bps >= MIN_VIDEO_BPS as u64);
     }
 
     #[test]
     fn retry_always_shrinks() {
-        let s = next_shrink(1.0, 10_500_000);
+        let s = next_shrink(1.0, 20_000_000);
         assert!(s < 0.9 && s > 0.1);
-        assert!(next_shrink(s, 10_100_000) < s);
+        assert!(next_shrink(s, 19_600_000) < s);
         assert!(next_shrink(1.0, 0) <= 0.95);
     }
 
     #[test]
     fn discord_args_have_encoder_and_scale() {
-        let p = discord_params(45.0, 1.0);
+        let p = discord_params(90.0, 1.0);
         let n = discord_args(
             Path::new(IN),
             Path::new(OUT),
@@ -721,7 +723,8 @@ mod tests {
             .arg(path)
             .output()
             .unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("ffprobe on {}: {e}; {:?}", path.display(), out));
         let count = |t: &str| {
             v["streams"]
                 .as_array()

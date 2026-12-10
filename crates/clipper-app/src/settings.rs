@@ -110,6 +110,7 @@ mod tests {
         c.library_cap_gb = f32::NAN;
         c.expire_days = 999_999;
         c.save_hotkey.vk = 0;
+        c.auto_keep = true;
         c.ignored = vec![" Foo.EXE ".into(), "foo.exe".into(), "".into()];
         c.phrases = vec![
             Phrase {
@@ -126,6 +127,7 @@ mod tests {
             },
         ];
         let s = sanitize(c, &prev);
+        assert!(s.auto_keep, "the keep-everything switch is not dropped");
         assert_eq!(s.sensitivity, 1.0);
         assert_eq!(s.library_cap_gb, prev.library_cap_gb);
         assert_eq!(s.expire_days, 3650);

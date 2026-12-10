@@ -18,7 +18,7 @@ pub enum Review {
 pub struct ClipMeta {
     /// Sortable and filename-safe, e.g. `20261210-213005-123`.
     pub id: String,
-    /// Stable filename-safe id: the sanitized executable stem, lowercase.
+    /// Stable filename-safe id, always `folder_name(game_name)`. Names both game folders.
     pub game_id: String,
     pub game_name: String,
     pub created_unix: u64,
@@ -29,6 +29,52 @@ pub struct ClipMeta {
     pub review: Review,
     #[serde(default)]
     pub title: Option<String>,
+    /// Kept by the "keep everything" setting, not by the user. Says nothing about taste.
+    #[serde(default)]
+    pub auto_kept: bool,
+}
+
+const RESERVED: [&str; 4] = ["con", "prn", "aux", "nul"];
+const MAX_FOLDER_CHARS: usize = 80;
+
+/// `CON`, `NUL`, `COM1`...: names Windows treats as devices, with or without an extension.
+pub fn is_reserved(stem: &str) -> bool {
+    let s = stem.trim_end().to_ascii_lowercase();
+    RESERVED.contains(&s.as_str())
+        || ["com", "lpt"].iter().any(|p| {
+            s.strip_prefix(p)
+                .is_some_and(|n| matches!(n.as_bytes(), [b'0'..=b'9']))
+        })
+}
+
+/// A game's name as a Windows folder name: characters Windows forbids and trademark signs
+/// are dropped, whitespace is collapsed, edges lose spaces and dots, reserved device names
+/// get a `_`, and it is capped at 80 characters. Never empty; Unicode letters are kept.
+/// Idempotent, so a game id can be recomputed from itself.
+pub fn folder_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter_map(|c| match c {
+            c if c.is_whitespace() => Some(' '),
+            c if c.is_control() => None,
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\u{2122}' | '\u{ae}'
+            | '\u{a9}' => None,
+            c => Some(c),
+        })
+        .collect();
+    let edge = |c: char| c == ' ' || c == '.';
+    let joined = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut s: String = joined
+        .trim_matches(edge)
+        .chars()
+        .take(MAX_FOLDER_CHARS)
+        .collect();
+    s = s.trim_matches(edge).to_string();
+    // Windows decides on the part before the first dot, so `NUL.txt` is as reserved as `NUL`.
+    if is_reserved(s.split('.').next().unwrap_or("")) {
+        s.push('_');
+    }
+    if s.is_empty() { "Game".into() } else { s }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,13 +158,66 @@ fn load(dir: &Path, meta_dir: &Path, sidecar: &Path) -> Option<Clip> {
     })
 }
 
-/// Moves metadata that older versions kept next to the videos into `meta_root`, then drops
-/// metadata whose video was deleted.
-pub fn tidy(root: &Path, meta_root: &Path) {
+/// Another tidy running right now, in this or the other process. The lock is a file in
+/// `meta_root`; one older than `STALE` belongs to a crashed run.
+struct TidyLock(PathBuf);
+
+const STALE: std::time::Duration = std::time::Duration::from_secs(120);
+
+impl TidyLock {
+    fn take(meta_root: &Path) -> Option<Self> {
+        std::fs::create_dir_all(meta_root).ok()?;
+        let path = meta_root.join(".tidy.lock");
+        for _ in 0..2 {
+            if std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .is_ok()
+            {
+                return Some(Self(path));
+            }
+            let stale = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > STALE);
+            if !stale {
+                return None;
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+        None
+    }
+}
+
+impl Drop for TidyLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A video that is gone except for the copy a pending trim undo keeps.
+fn video_exists(root: &Path, game: &std::ffi::OsStr, stem: &str) -> bool {
+    let dir = root.join(game);
+    // Any error other than "not found" counts as present, so metadata is left alone.
+    [format!("{stem}.mp4"), format!("{stem}.mp4.orig")]
+        .iter()
+        .any(|f| !matches!(dir.join(f).try_exists(), Ok(false)))
+}
+
+/// Moves metadata that older versions kept next to the videos into `meta_root`, drops
+/// metadata whose video was deleted, and moves clips whose folder no longer matches
+/// `folder_name(game_name)`. Returns the `(old_id, new_id)` pairs of the games it moved.
+/// Does nothing if another tidy is running.
+pub fn tidy(root: &Path, meta_root: &Path) -> Vec<(String, String)> {
     // A missing root may be an unplugged drive, which says nothing about its clips.
     if !root.is_dir() {
-        return;
+        return Vec::new();
     }
+    let Some(_lock) = TidyLock::take(meta_root) else {
+        return Vec::new();
+    };
     for dir in subdirs(root) {
         let Some(game) = dir.file_name() else {
             continue;
@@ -142,15 +241,92 @@ pub fn tidy(root: &Path, meta_root: &Path) {
             let Some(stem) = file.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            let video = root.join(game).join(format!("{stem}.mp4"));
-            // Any error other than "not found" leaves the metadata alone.
-            if matches!(video.try_exists(), Ok(false)) {
+            if !video_exists(root, game, stem) {
                 let _ = std::fs::remove_file(&file);
             }
         }
         // Fails unless empty, which is the point.
         let _ = std::fs::remove_dir(&meta_dir);
     }
+    let mut moved: Vec<(String, String)> = Vec::new();
+    for clip in scan(root, meta_root) {
+        let want = folder_name(&clip.meta.game_name);
+        if clip.meta.game_id == want || !migrate(root, meta_root, &clip, &want) {
+            continue;
+        }
+        let pair = (clip.meta.game_id.clone(), want);
+        if !moved.contains(&pair) {
+            moved.push(pair);
+        }
+    }
+    moved
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    name(a).is_some() && name(a) == name(b)
+}
+
+/// Gives the clip the folder and game id `want`. True if it now has them.
+///
+/// Order, and why a crash anywhere loses nothing: tidy drops a sidecar whose video is gone,
+/// so a sidecar must never be the only thing left pointing at a moved video.
+///  1. Write the new sidecar. The old sidecar and video still form a complete clip; a stray
+///     new sidecar has no video yet and is simply dropped by the next tidy.
+///  2. Move the video. This is the commit point: if it fails (in use) the new sidecar is
+///     removed and the clip is exactly as before.
+///  3. Refresh the new sidecar from the old one (it may have changed since step 1), then
+///     delete the old one. A crash before the delete leaves an old sidecar without a video,
+///     which tidy drops, while the new sidecar and video are already complete.
+fn migrate(root: &Path, meta_root: &Path, clip: &Clip, want: &str) -> bool {
+    let id = &clip.meta.id;
+    let (new_dir, new_meta_dir) = (root.join(want), meta_root.join(want));
+    // On a case-insensitive disk "hades" and "Hades" are one folder: only the id changes.
+    if same_folder(&clip.dir, &new_dir) && same_folder(&clip.meta_dir, &new_meta_dir) {
+        return crate::paths::read_json::<ClipMeta>(&clip.sidecar()).is_some_and(|mut m| {
+            m.game_id = want.to_string();
+            crate::paths::write_json(&clip.sidecar(), &m).is_ok()
+        });
+    }
+    let new_video = new_dir.join(format!("{id}.mp4"));
+    let new_jpg = new_dir.join(format!("{id}.jpg"));
+    let new_sidecar = new_meta_dir.join(format!("{id}.json"));
+    let busy = |p: &Path| !matches!(p.try_exists(), Ok(false));
+    // A trim waiting for its undo owns the video's folder; try again later.
+    let orig = clip.dir.join(format!("{id}.mp4.orig"));
+    if [&orig, &new_video, &new_jpg, &new_sidecar]
+        .iter()
+        .any(|p| busy(p))
+    {
+        return false;
+    }
+    let mut meta = clip.meta.clone();
+    meta.game_id = want.to_string();
+    if std::fs::create_dir_all(&new_dir).is_err()
+        || crate::paths::write_json(&new_sidecar, &meta).is_err()
+    {
+        let _ = std::fs::remove_file(&new_sidecar);
+        let _ = std::fs::remove_dir(&new_dir);
+        let _ = std::fs::remove_dir(&new_meta_dir);
+        return false;
+    }
+    if std::fs::rename(clip.video(), &new_video).is_err() {
+        let _ = std::fs::remove_file(&new_sidecar);
+        let _ = std::fs::remove_dir(&new_dir);
+        let _ = std::fs::remove_dir(&new_meta_dir);
+        return false;
+    }
+    // Best effort: the thumbnail of a very old clip is not worth blocking on.
+    let _ = std::fs::rename(clip.legacy_thumbnail(), &new_jpg);
+    if let Some(mut latest) = crate::paths::read_json::<ClipMeta>(&clip.sidecar()) {
+        latest.game_id = want.to_string();
+        let _ = crate::paths::write_json(&new_sidecar, &latest);
+    }
+    let _ = std::fs::remove_file(clip.sidecar());
+    // Fail unless empty, which is the point.
+    let _ = std::fs::remove_dir(&clip.dir);
+    let _ = std::fs::remove_dir(&clip.meta_dir);
+    true
 }
 
 /// The JPEG embedded as the mp4's cover. Reads only the file's index, not the video.
@@ -248,7 +424,8 @@ pub fn plan_cleanup(clips: &[Clip], config: &Config, now_unix: u64) -> Vec<Clip>
 pub fn remove(clip: &Clip) -> std::io::Result<()> {
     // Sidecar first: its absence marks the clip incomplete for readers mid-removal.
     let mut first_err = None;
-    for path in [clip.sidecar(), clip.video(), clip.legacy_thumbnail()] {
+    let orig = clip.dir.join(format!("{}.mp4.orig", clip.meta.id));
+    for path in [clip.sidecar(), clip.video(), clip.legacy_thumbnail(), orig] {
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -276,6 +453,7 @@ mod tests {
             reasons: vec![Reason::Mic],
             review,
             title: None,
+            auto_kept: false,
         }
     }
 
@@ -296,8 +474,8 @@ mod tests {
         super::scan(&root.join("clips"), &root.join("meta"))
     }
 
-    fn tidy(root: &Path) {
-        super::tidy(&root.join("clips"), &root.join("meta"));
+    fn tidy(root: &Path) -> Vec<(String, String)> {
+        super::tidy(&root.join("clips"), &root.join("meta"))
     }
 
     #[test]
@@ -460,5 +638,235 @@ mod tests {
             !clip.video().exists() && !clip.sidecar().exists() && !clip.legacy_thumbnail().exists()
         );
         remove(&clip).unwrap();
+    }
+
+    fn named(id: &str, game_id: &str, name: &str) -> ClipMeta {
+        ClipMeta {
+            game_id: game_id.into(),
+            game_name: name.into(),
+            ..meta(id, 1, 0.5, Review::Kept)
+        }
+    }
+
+    fn write_named(root: &Path, m: &ClipMeta, folder: &str) {
+        let dir = root.join("clips").join(folder);
+        let md = root.join("meta").join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&md).unwrap();
+        fs::write(dir.join(format!("{}.mp4", m.id)), b"video").unwrap();
+        fs::write(
+            md.join(format!("{}.json", m.id)),
+            serde_json::to_vec(m).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn folder_names_are_safe() {
+        assert_eq!(folder_name("Yakuza Kiwami 2"), "Yakuza Kiwami 2");
+        assert_eq!(
+            folder_name("Hollow Knight: Silksong"),
+            "Hollow Knight Silksong"
+        );
+        assert_eq!(folder_name("  Half-Life\u{ae} 2\u{2122}  "), "Half-Life 2");
+        assert_eq!(folder_name("a<b>c\"d/e\\f|g?h*i"), "abcdefghi");
+        assert_eq!(
+            folder_name("two   spaces\tand\ntabs"),
+            "two spaces and tabs"
+        );
+        assert_eq!(folder_name("\u{7}bell\u{0}"), "bell");
+        assert_eq!(folder_name("...dots. . ."), "dots");
+        assert_eq!(
+            folder_name("Pok\u{e9}mon \u{30b2}\u{30fc}\u{30e0}"),
+            "Pok\u{e9}mon \u{30b2}\u{30fc}\u{30e0}"
+        );
+        for empty in ["", "   ", "...", "<>:\"", "\u{2122}"] {
+            assert_eq!(folder_name(empty), "Game", "{empty:?}");
+        }
+        for (reserved, safe) in [
+            ("CON", "CON_"),
+            ("nul", "nul_"),
+            ("Com1", "Com1_"),
+            ("LPT9", "LPT9_"),
+            ("aux.txt", "aux.txt_"),
+            ("NUL .x", "NUL .x_"),
+        ] {
+            assert_eq!(folder_name(reserved), safe);
+        }
+        // Not reserved.
+        assert_eq!(folder_name("COM10"), "COM10");
+        assert_eq!(folder_name("Console"), "Console");
+        assert_eq!(folder_name("com0x"), "com0x");
+    }
+
+    #[test]
+    fn folder_names_are_capped_on_a_char_boundary_and_idempotent() {
+        let long = "\u{e9}".repeat(200);
+        let n = folder_name(&long);
+        assert_eq!(n.chars().count(), 80);
+        let spaced = format!("{} tail", "a".repeat(79));
+        assert_eq!(folder_name(&spaced), "a".repeat(79));
+        for s in ["CON", "x. y", "Hades II", &long, "  ..a  b.. ", "NUL."] {
+            let once = folder_name(s);
+            assert_eq!(folder_name(&once), once, "{s:?}");
+            assert!(!once.starts_with('.') && !once.ends_with(['.', ' ']));
+        }
+    }
+
+    #[test]
+    fn tidy_migrates_clips_to_their_game_name() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        write_named(root, &named("a", "hl2", "Half-Life 2"), "hl2");
+        write_named(root, &named("b", "hl2", "Half-Life 2"), "hl2");
+        write_named(root, &named("c", "hl2", "Portal"), "hl2");
+        write_named(root, &named("ok", "Hades", "Hades"), "Hades");
+        fs::write(root.join("clips/hl2/a.jpg"), b"jpg").unwrap();
+        let mut moved = tidy(root);
+        moved.sort();
+        assert_eq!(
+            moved,
+            [
+                ("hl2".to_string(), "Half-Life 2".to_string()),
+                ("hl2".to_string(), "Portal".to_string())
+            ]
+        );
+        let clips = scan(root);
+        assert_eq!(clips.len(), 4);
+        for c in &clips {
+            assert_eq!(c.meta.game_id, folder_name(&c.meta.game_name));
+            assert!(c.dir.ends_with(&c.meta.game_id) && c.meta_dir.ends_with(&c.meta.game_id));
+        }
+        assert!(root.join("clips/Half-Life 2/a.jpg").exists());
+        assert_eq!(
+            scan(root)
+                .iter()
+                .find(|c| c.meta.id == "a")
+                .unwrap()
+                .meta
+                .review,
+            Review::Kept
+        );
+        // The old folders are gone because they are empty.
+        assert!(!root.join("clips/hl2").exists() && !root.join("meta/hl2").exists());
+        assert!(tidy(root).is_empty());
+    }
+
+    #[test]
+    fn tidy_never_overwrites_and_leaves_busy_clips() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        write_named(root, &named("a", "old", "New"), "old");
+        // A different clip with the same id already sits at the target.
+        write_named(root, &named("a", "New", "New"), "New");
+        fs::write(root.join("clips/New/a.mp4"), b"other").unwrap();
+        assert!(tidy(root).is_empty());
+        assert_eq!(fs::read(root.join("clips/New/a.mp4")).unwrap(), b"other");
+        assert!(root.join("clips/old/a.mp4").exists() && root.join("meta/old/a.json").exists());
+
+        // The video is open without sharing: it cannot be moved, so nothing changes.
+        use std::os::windows::fs::OpenOptionsExt;
+        write_named(root, &named("b", "old", "Fresh"), "old");
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(root.join("clips/old/b.mp4"))
+            .unwrap();
+        assert!(tidy(root).is_empty());
+        assert!(root.join("clips/old/b.mp4").exists() && root.join("meta/old/b.json").exists());
+        assert!(!root.join("meta/Fresh/b.json").exists());
+        let kept: ClipMeta = crate::paths::read_json(&root.join("meta/old/b.json")).unwrap();
+        assert_eq!(kept.game_id, "old");
+        drop(held);
+        assert_eq!(tidy(root), [("old".to_string(), "Fresh".to_string())]);
+    }
+
+    #[test]
+    fn tidy_survives_a_crash_between_any_two_steps() {
+        let base = |d: &Path| {
+            let mut m = named("a", "old", "New");
+            m.title = Some("my title".into());
+            write_named(d, &m, "old");
+            m
+        };
+        let check = |d: &Path| {
+            let clips = scan(d);
+            assert_eq!(clips.len(), 1);
+            assert_eq!(clips[0].meta.game_id, "New");
+            assert_eq!(clips[0].meta.title.as_deref(), Some("my title"));
+            assert_eq!(clips[0].meta.review, Review::Kept);
+        };
+        // Crash after step 1: only the new sidecar exists besides the intact old clip.
+        let d = tempfile::tempdir().unwrap();
+        let mut m = base(d.path());
+        m.game_id = "New".into();
+        crate::paths::write_json(&d.path().join("meta/New/a.json"), &m).unwrap();
+        tidy(d.path());
+        check(d.path());
+        // Crash after step 2: the video moved, the old sidecar is still there.
+        let d = tempfile::tempdir().unwrap();
+        let m = base(d.path());
+        let mut new = m.clone();
+        new.game_id = "New".into();
+        crate::paths::write_json(&d.path().join("meta/New/a.json"), &new).unwrap();
+        fs::create_dir_all(d.path().join("clips/New")).unwrap();
+        fs::rename(
+            d.path().join("clips/old/a.mp4"),
+            d.path().join("clips/New/a.mp4"),
+        )
+        .unwrap();
+        tidy(d.path());
+        check(d.path());
+        assert!(!d.path().join("meta/old").exists());
+    }
+
+    #[test]
+    fn tidy_treats_a_pending_trim_original_as_the_video() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        write_clip(root, &meta("a", 1, 0.5, Review::Kept), 4);
+        fs::rename(
+            root.join("clips/game/a.mp4"),
+            root.join("clips/game/a.mp4.orig"),
+        )
+        .unwrap();
+        tidy(root);
+        assert!(root.join("meta/game/a.json").exists());
+        fs::remove_file(root.join("clips/game/a.mp4.orig")).unwrap();
+        tidy(root);
+        assert!(!root.join("meta/game/a.json").exists());
+    }
+
+    #[test]
+    fn tidy_changes_only_the_id_when_the_folder_differs_by_case() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        write_named(root, &named("a", "hades", "Hades"), "hades");
+        assert_eq!(tidy(root), [("hades".to_string(), "Hades".to_string())]);
+        assert_eq!(scan(root)[0].meta.game_id, "Hades");
+        assert!(root.join("clips/hades/a.mp4").exists() || root.join("clips/Hades/a.mp4").exists());
+    }
+
+    #[test]
+    fn a_running_tidy_blocks_another_and_a_stale_lock_does_not() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        write_named(root, &named("a", "old", "New"), "old");
+        let lock = TidyLock::take(&root.join("meta")).unwrap();
+        assert!(tidy(root).is_empty());
+        assert!(root.join("clips/old/a.mp4").exists());
+        drop(lock);
+        // A crashed run's lock expires.
+        let path = root.join("meta/.tidy.lock");
+        fs::write(&path, b"").unwrap();
+        let old = std::time::SystemTime::now() - 2 * STALE;
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert_eq!(tidy(root).len(), 1);
+        assert!(!path.exists());
     }
 }

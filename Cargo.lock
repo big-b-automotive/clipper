@@ -531,6 +531,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clipper-core",
+ "clipper-icon",
  "serde",
  "serde_json",
  "tauri",
@@ -569,16 +570,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "clipper-icon"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "windows",
+]
+
+[[package]]
 name = "clipper-recorder"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clipper-audio",
  "clipper-core",
+ "clipper-icon",
  "clipper-video",
  "parking_lot",
  "serde",
  "serde_json",
+ "tauri-winres",
  "tempfile",
  "tracing",
  "tracing-subscriber",

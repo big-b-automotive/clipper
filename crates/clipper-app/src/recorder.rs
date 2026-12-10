@@ -11,10 +11,12 @@ const STALE_S: u64 = 6;
 pub struct StatusDto {
     pub running: bool,
     pub recording: Option<String>,
+    pub recording_id: Option<String>,
     pub paused: bool,
     pub problem: Option<String>,
     pub phrases_active: bool,
     pub background: Option<String>,
+    pub background_id: Option<String>,
 }
 
 pub fn dto(status: Option<Status>, now_unix: u64) -> StatusDto {
@@ -23,18 +25,22 @@ pub fn dto(status: Option<Status>, now_unix: u64) -> StatusDto {
         Some(s) if now_unix.saturating_sub(s.updated_unix) <= STALE_S => StatusDto {
             running: true,
             recording: s.recording,
+            recording_id: s.recording_id,
             paused: s.paused,
             problem: s.problem,
             phrases_active: s.phrases_active,
             background: s.background,
+            background_id: s.background_id,
         },
         _ => StatusDto {
             running: false,
             recording: None,
+            recording_id: None,
             paused: false,
             problem: None,
             phrases_active: false,
             background: None,
+            background_id: None,
         },
     }
 }
@@ -85,10 +91,15 @@ mod tests {
         let s = Status {
             updated_unix: 100,
             recording: Some("Halo".into()),
+            recording_id: Some("Halo".into()),
             ..Status::default()
         };
         assert!(dto(Some(s.clone()), 105).running);
         assert_eq!(dto(Some(s.clone()), 105).recording.as_deref(), Some("Halo"));
+        assert_eq!(
+            dto(Some(s.clone()), 105).recording_id.as_deref(),
+            Some("Halo")
+        );
         assert!(!dto(Some(s.clone()), 107).running);
         assert!(dto(Some(s), 90).running);
         assert!(!dto(None, 1).running);

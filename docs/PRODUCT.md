@@ -4,7 +4,7 @@
 | Principle | Meaning here |
 |---|---|
 | **Lightweight** | While recording: < 2% total CPU, < 250 MB RAM (including the replay buffer), < 3% FPS loss. Near zero when no game is focused. |
-| **Intuitive** | Works with no setup. One sensitivity slider, never per-game sliders. |
+| **Intuitive** | Works with no setup. |
 | **Pretty** | A polished app and a toast worth seeing. |
 | **Smart** | Finds moments in any game and adapts to what you keep and delete. |
 

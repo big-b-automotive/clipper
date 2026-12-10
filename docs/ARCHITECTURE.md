@@ -75,12 +75,8 @@ All timestamps are `i64` microseconds from `clipper_core::clock::now_us()`, shar
 - `SpillRing` holds 60 s in RAM. `set_retention` up to 180 s moves the excess to a temp file.
 - Saving snapshots the rings from the keyframe at or before the start, writes temp files, and runs FFmpeg with video copied and audio encoded as AAC. Runs at below-normal priority on its own thread.
 
-## Contracts
-The public signatures in each crate's `lib.rs` are the contract between modules. Change them only together with every caller.
-
 ## FFmpeg
 We ship our own `ffmpeg.exe`: static, GPL, only the codecs, filters and formats our argument lists use (list in `app/ffmpeg/build.sh`, one comment per entry says who needs it). It has no ffprobe. A new FFmpeg option in the code means a new entry there, or the feature fails at run time. The build is cached as a GitHub prerelease, see [Development](DEVELOPMENT.md#releasing).
 
 ## Logo
-
 `design/logo.afdesign` is the source and `app/crates/clipper-app/ui/img/logo.svg` its export, which the app shows directly. After changing it, run `design/make-icons.mjs` to rebuild the `.ico` files of both programs and the tray.

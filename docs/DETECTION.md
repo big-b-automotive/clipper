@@ -1,6 +1,6 @@
 # Detection
 
-Audio proposes, video vetoes, hindsight decides. All thresholds live in one `Tuning` struct, because all of them are guesses until developer logs say otherwise.
+Audio proposes, video vetoes, hindsight decides. All thresholds live in one `Tuning` struct, so they can be adjusted using developer-mode logs.
 
 ## Input
 A `FeatureFrame` every 250 ms: loudness, spectral flux and voice likelihood for game, chat and mic; luma, motion, flash and cut for video. Plus phrase hits and hotkeys.
@@ -19,7 +19,7 @@ A keyword spotter (sherpa-onnx, offline) listens to mic and chat.
 
 | Role | Example | Effect |
 |---|---|---|
-| **Heads-up** | "most clutch moment" | Never clips alone. For 90 seconds, one moderate audio signal suffices, and the clip starts at the phrase. The buffer spills to disk to reach back that far. Nothing happens: nothing saved. |
+| **Heads-up** | "most clutch moment" | Never clips alone. For 90 seconds, one moderate audio signal suffices, and the clip starts at the phrase. The buffer spills to disk to reach back that far. If no moment follows, nothing is saved. |
 | **Clip-it** | "clip that" | From mic: same as the save hotkey. From chat: one moderate signal. |
 
 Use fragments, not whole sentences; avoid single words. Releases include the model. From source, unpack `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` (17.6 MB, from the sherpa-onnx `kws-models` GitHub release) so its files sit directly in `%APPDATA%\Clipper\models\kws`. Without it, everything else works.

@@ -18,8 +18,13 @@ pub struct Config {
     pub auto_keep: bool,
     /// The window asks GitHub about once a day whether a newer version exists.
     pub check_updates: bool,
-    /// Record whatever program is in front, skipping game detection and both app lists.
-    pub record_all: bool,
+    /// When recording is on.
+    pub record_when: RecordWhen,
+    /// What is captured for each `record_when`, remembered separately so switching back
+    /// restores the choice made for that mode.
+    pub capture_focused: CaptureWhat,
+    pub capture_running: CaptureWhat,
+    pub capture_always: CaptureWhat,
     pub save_hotkey: Hotkey,
     pub mark_hotkey: Hotkey,
     pub phrases: Vec<Phrase>,
@@ -29,6 +34,26 @@ pub struct Config {
     pub games: Vec<String>,
     /// Lowercase executable names never recorded.
     pub ignored: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordWhen {
+    /// Only while a game is the program in front.
+    GameFocused,
+    /// From the moment a game is seen until it exits, even when another window is in front.
+    #[default]
+    GameRunning,
+    /// Whatever happens, no game needed.
+    Always,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureWhat {
+    #[default]
+    Window,
+    Desktop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,7 +89,10 @@ impl Default for Config {
             developer_mode: false,
             auto_keep: false,
             check_updates: true,
-            record_all: false,
+            record_when: RecordWhen::GameRunning,
+            capture_focused: CaptureWhat::Window,
+            capture_running: CaptureWhat::Window,
+            capture_always: CaptureWhat::Desktop,
             // Alt+F9/F10 and Alt+Shift+F10 belong to NVIDIA's recorder.
             save_hotkey: Hotkey {
                 ctrl: true,
@@ -99,6 +127,14 @@ impl Default for Config {
 }
 
 impl Config {
+    /// What to capture under the current `record_when`.
+    pub fn capture(&self) -> CaptureWhat {
+        match self.record_when {
+            RecordWhen::GameFocused => self.capture_focused,
+            RecordWhen::GameRunning => self.capture_running,
+            RecordWhen::Always => self.capture_always,
+        }
+    }
     /// Defaults if missing or malformed.
     pub fn load() -> Self {
         crate::paths::read_json(&crate::paths::config_file()).unwrap_or_default()

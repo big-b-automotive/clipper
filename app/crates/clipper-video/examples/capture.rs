@@ -73,7 +73,7 @@ fn main() -> anyhow::Result<()> {
     let wall0 = Instant::now();
     let t_start = Instant::now();
     let rec = VideoRecorder::start(VideoConfig {
-        hwnd,
+        target: clipper_video::Target::Window(hwnd),
         bitrate: 15_000_000,
         spill_dir: spill,
     })?;

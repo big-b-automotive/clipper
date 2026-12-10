@@ -54,6 +54,18 @@ pub fn foreground() -> Option<isize> {
     (!h.0.is_null()).then_some(h.0 as isize)
 }
 
+/// The display showing `h` (the primary one if the window is gone).
+pub fn monitor_of(h: isize) -> isize {
+    // SAFETY: an invalid hwnd falls back to the primary monitor.
+    unsafe {
+        MonitorFromWindow(
+            hwnd(h),
+            windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTOPRIMARY,
+        )
+        .0 as isize
+    }
+}
+
 pub fn window_pid(h: isize) -> u32 {
     let mut pid = 0u32;
     // SAFETY: `pid` outlives the call; an invalid handle just leaves it at 0.

@@ -1,7 +1,7 @@
 //! Windows.Graphics.Capture of one window into a single "latest frame" texture.
 
 use crate::{
-    Fail,
+    Fail, Target,
     gpu::{Gpu, create_texture},
 };
 use anyhow::{Context, Result, bail};
@@ -20,6 +20,7 @@ use windows::{
         Graphics::{
             Direct3D11::*,
             Dxgi::{Common::DXGI_FORMAT_B8G8R8A8_UNORM, IDXGIDevice},
+            Gdi::HMONITOR,
         },
         System::WinRT::{
             Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
@@ -44,11 +45,15 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub fn start(gpu: &Gpu, hwnd: isize, fail: Arc<Fail>) -> Result<Self> {
+    pub fn start(gpu: &Gpu, target: Target, fail: Arc<Fail>) -> Result<Self> {
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-        // SAFETY: hwnd is only used as an identifier; invalid handles yield an error.
-        let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(HWND(hwnd as *mut _)) }
-            .context("cannot capture this window")?;
+        // SAFETY: handles are only used as identifiers; invalid ones yield an error.
+        let item: GraphicsCaptureItem = match target {
+            Target::Window(h) => unsafe { interop.CreateForWindow(HWND(h as *mut _)) }
+                .context("cannot capture this window")?,
+            Target::Monitor(m) => unsafe { interop.CreateForMonitor(HMONITOR(m as *mut _)) }
+                .context("cannot capture this display")?,
+        };
         let size = item.Size()?;
         if size.Width <= 0 || size.Height <= 0 {
             bail!("window has no size ({}x{})", size.Width, size.Height);

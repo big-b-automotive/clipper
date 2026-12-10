@@ -39,10 +39,18 @@ use windows::Win32::{
     UI::WindowsAndMessaging::IsWindow,
 };
 
+/// What to capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// HWND of one window.
+    Window(isize),
+    /// HMONITOR of a whole display.
+    Monitor(isize),
+}
+
 #[derive(Clone, Debug)]
 pub struct VideoConfig {
-    /// HWND of the game window.
-    pub hwnd: isize,
+    pub target: Target,
     pub bitrate: u32,
     pub spill_dir: PathBuf,
 }
@@ -278,7 +286,7 @@ impl Pipeline {
     fn setup(w: &Worker) -> anyhow::Result<Self> {
         let gpu = gpu::create_device().context("create device")?;
         let cap =
-            capture::Capture::start(&gpu, w.cfg.hwnd, w.fail.clone()).context("start capture")?;
+            capture::Capture::start(&gpu, w.cfg.target, w.fail.clone()).context("start capture")?;
         // From here on `cap` must be stopped on error.
         let built = (|| {
             let out = output_size(cap.size.0, cap.size.1);
@@ -395,7 +403,8 @@ impl Pipeline {
                 }
                 pacing::Plan::Emit(c) => c,
             };
-            if n.is_multiple_of(60) && !window_alive(w.cfg.hwnd) {
+            if n.is_multiple_of(60) && matches!(w.cfg.target, Target::Window(h) if !window_alive(h))
+            {
                 w.fail.set("window closed".into());
                 break;
             }

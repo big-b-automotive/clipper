@@ -437,6 +437,9 @@ input { user-select: text; }
 .rows { display: flex; flex-direction: column; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 28px; padding: 14px 0; border-bottom: 1px solid var(--line); }
 .row.wide { display: block; }
+.mode-box { border: 1px solid var(--line-strong); border-radius: 10px; padding: 8px 16px 0; margin: 14px 0 4px; position: relative; }
+.mode-box .row { border-bottom: 0; }
+.mode-box-title { position: absolute; top: -10px; left: 12px; margin: 0; padding: 0 8px; background: var(--bg); font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--muted); }
 .row.off { opacity: .45; filter: grayscale(1); }
 .row-text { flex: 1; min-width: 0; max-width: 460px; }
 .row-label { font-weight: 500; display: block; }

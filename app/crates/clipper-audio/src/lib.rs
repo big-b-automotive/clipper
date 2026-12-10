@@ -474,6 +474,11 @@ impl Supervisor<'_> {
             },
         );
         let now = Instant::now();
+        // Desktop recording has no game process: all system audio is the game track.
+        if self.config.game_pid == 0 && self.fallback.is_none() {
+            let kind = Kind::SystemExcluding(self.self_pid);
+            self.fallback = Worker::spawn(self.shared, Track::Game, kind, None);
+        }
         // Decide fallback first so this poll's spawning already respects it.
         self.check_game(game_alive);
         let in_fallback = self.fallback.is_some();

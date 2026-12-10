@@ -14,7 +14,7 @@ use crate::{
 use clipper_audio::{AudioConfig, AudioRecorder};
 use clipper_core::{
     clock::now_us,
-    config::{Config, Phrase},
+    config::{CaptureWhat, Config, Phrase, RecordWhen},
     detector::{Action, Detector},
     devlog::{DevLog, Entry},
     learning::Learned,
@@ -23,7 +23,7 @@ use clipper_core::{
     status::{PendingClip, Status},
     types::{AudioFeat, ClipRequest, FeatureFrame, PhraseRole, Track, VideoFeat},
 };
-use clipper_video::{VideoConfig, VideoRecorder};
+use clipper_video::{Target, VideoConfig, VideoRecorder};
 use std::{
     collections::HashMap,
     os::windows::process::CommandExt,
@@ -120,6 +120,7 @@ struct Rec {
     devlog: Option<DevLog>,
     retention: i64,
     hwnd: isize,
+    what: CaptureWhat,
     video_started: Instant,
     audio_started: Instant,
     video_retry: Retry,
@@ -134,7 +135,8 @@ struct Session {
     pid: u32,
     /// Lowercase executable file name, for the ignore list.
     exe: String,
-    proc: winutil::Process,
+    /// `None` for the desktop session, which has no process.
+    proc: Option<winutil::Process>,
     hwnd: isize,
     name: String,
     id: String,
@@ -173,9 +175,13 @@ struct Ctx {
     own_pid: u32,
 }
 
-fn start_video(hwnd: isize) -> anyhow::Result<VideoRecorder> {
+fn start_video(hwnd: isize, what: CaptureWhat) -> anyhow::Result<VideoRecorder> {
+    let target = match what {
+        CaptureWhat::Window => Target::Window(hwnd),
+        CaptureWhat::Desktop => Target::Monitor(winutil::monitor_of(hwnd)),
+    };
     VideoRecorder::start(VideoConfig {
-        hwnd,
+        target,
         bitrate: VIDEO_BITRATE,
         spill_dir: paths::spill_dir().join("video"),
     })
@@ -228,6 +234,7 @@ impl Session {
             devlog,
             retention: clipper_core::ring::RAM_US,
             hwnd,
+            what: ctx.cfg.capture(),
             video_started: Instant::now(),
             audio_started: Instant::now(),
             video_retry: Retry::new(),
@@ -244,7 +251,7 @@ impl Session {
     }
 
     fn start_video_into(rec: &mut Rec) {
-        match start_video(rec.hwnd) {
+        match start_video(rec.hwnd, rec.what) {
             Ok(v) => {
                 v.set_retention(rec.retention);
                 rec.video = Some(v);
@@ -469,7 +476,8 @@ impl Session {
         let Some(rec) = self.rec.as_mut() else { return };
         if rec.video.is_none() && rec.video_retry.due() {
             // The game may have recreated its window.
-            if let Some(fg) = winutil::foreground()
+            if pid != 0
+                && let Some(fg) = winutil::foreground()
                 && winutil::window_pid(fg) == pid
             {
                 rec.hwnd = fg;
@@ -625,6 +633,10 @@ struct Worker {
     rx: Receiver<Event>,
     opts: Opts,
     sessions: Vec<Session>,
+    /// Pid of the session that keeps recording while another window is in front.
+    active_pid: Option<u32>,
+    /// The (when, what) the sessions were started under.
+    mode: (RecordWhen, CaptureWhat),
     user_paused: bool,
     started: Instant,
     test_save_done: bool,
@@ -655,6 +667,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>, opts: Opts) {
         }
     };
     let now = Instant::now();
+    let w_cfg = cfg.clone();
     let mut w = Worker {
         ctx: Ctx {
             shared: shared.clone(),
@@ -669,6 +682,8 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>, opts: Opts) {
         rx,
         opts,
         sessions: Vec::new(),
+        active_pid: None,
+        mode: (w_cfg.record_when, w_cfg.capture()),
         user_paused: false,
         started: now,
         test_save_done: false,
@@ -888,7 +903,9 @@ impl Worker {
         let path = winutil::image_path(pid)?;
         // Even the test override must respect the ignore list.
         let exe_name = path.file_name()?.to_string_lossy().to_lowercase();
-        if !self.ctx.cfg.record_all && detect::listed(&self.ctx.cfg.ignored, &exe_name) {
+        if self.ctx.cfg.record_when != RecordWhen::Always
+            && detect::listed(&self.ctx.cfg.ignored, &exe_name)
+        {
             return None;
         }
         if !forced {
@@ -898,7 +915,7 @@ impl Worker {
                 games: &cfg.games,
                 ignored: &cfg.ignored,
                 own_pid: self.ctx.own_pid,
-                record_all: cfg.record_all,
+                record_all: cfg.record_when == RecordWhen::Always,
             };
             if detect::wants_modules(&lists, &f) {
                 f.modules = self.module_list(pid);
@@ -908,13 +925,13 @@ impl Worker {
                 games: &cfg.games,
                 ignored: &cfg.ignored,
                 own_pid: self.ctx.own_pid,
-                record_all: cfg.record_all,
+                record_all: cfg.record_when == RecordWhen::Always,
             };
             if !detect::is_game(&lists, &f) {
                 return None;
             }
         }
-        let proc = winutil::Process::open(pid)?;
+        let proc = Some(winutil::Process::open(pid)?);
         let stem = path.file_stem()?.to_string_lossy().into_owned();
         let exe = path.file_name()?.to_string_lossy().to_lowercase();
         let program_data = std::env::var_os("ProgramData").map(PathBuf::from);
@@ -948,17 +965,51 @@ impl Worker {
         })
     }
 
+    fn desktop_session(hwnd: isize) -> Session {
+        let name = "Desktop".to_string();
+        Session {
+            pid: 0,
+            exe: String::new(),
+            proc: None,
+            hwnd,
+            id: library::folder_name(&name),
+            name,
+            submitted: 0,
+            finished: 0,
+            ok: 0,
+            ended: false,
+            rec: None,
+            deferred: Vec::new(),
+            upcoming: None,
+        }
+    }
+
     fn update_sessions(&mut self) {
+        let (when, what) = (self.ctx.cfg.record_when, self.ctx.cfg.capture());
+        let desktop_all = when == RecordWhen::Always && what == CaptureWhat::Desktop;
+        // A different mode means different recorders: end everything and start over.
+        let mode_changed = self.mode != (when, what);
+        self.mode = (when, what);
+        for s in &mut self.sessions {
+            if !s.ended && (mode_changed || (s.pid == 0) != desktop_all) {
+                s.pause(&mut self.ctx);
+                s.ended = true;
+            }
+        }
         for s in &mut self.sessions {
             // Ending (not just pausing) the session means a later focus cannot resume it by pid.
             if !s.ended
-                && detect::session_blocked(&self.ctx.cfg.ignored, self.ctx.cfg.record_all, &s.exe)
+                && detect::session_blocked(
+                    &self.ctx.cfg.ignored,
+                    when == RecordWhen::Always,
+                    &s.exe,
+                )
             {
                 tracing::info!("{} is now ignored; stopping", s.name);
                 s.pause(&mut self.ctx);
                 s.ended = true;
             }
-            if !s.ended && s.proc.exited() {
+            if !s.ended && s.proc.as_ref().is_some_and(|p| p.exited()) {
                 tracing::info!("{} exited", s.name);
                 s.pause(&mut self.ctx);
                 s.ended = true;
@@ -966,15 +1017,22 @@ impl Worker {
         }
         let fg = self.focus_hwnd();
         let fg_pid = fg.map_or(0, winutil::window_pid);
-        let mut focused = self
-            .sessions
-            .iter()
-            .position(|s| !s.ended && s.pid == fg_pid);
-        if focused.is_none()
-            && !self.user_paused
-            && let Some(h) = fg
-            && let Some(s) = self.detect(h)
-        {
+        let mut focused = if desktop_all {
+            self.sessions.iter().position(|s| !s.ended && s.pid == 0)
+        } else {
+            self.sessions
+                .iter()
+                .position(|s| !s.ended && s.pid == fg_pid)
+        };
+        let mut new = None;
+        if focused.is_none() && !self.user_paused {
+            if desktop_all {
+                new = Some(Self::desktop_session(fg.unwrap_or(0)));
+            } else if let Some(h) = fg {
+                new = self.detect(h);
+            }
+        }
+        if let Some(s) = new {
             if let Some(free) = self.low_disk() {
                 tracing::warn!("low disk space: {free} bytes");
                 *self.ctx.shared.toast.lock() = Some(ToastReq {
@@ -988,14 +1046,25 @@ impl Worker {
             self.ctx.status_dirty = true;
             focused = Some(self.sessions.len() - 1);
         }
+        // While a game runs, it keeps recording behind whatever else is in front.
+        if focused.is_none() && when == RecordWhen::GameRunning {
+            focused = self
+                .active_pid
+                .and_then(|p| self.sessions.iter().position(|s| !s.ended && s.pid == p));
+        }
+        if let Some(i) = focused {
+            self.active_pid = Some(self.sessions[i].pid);
+        }
         for (i, s) in self.sessions.iter_mut().enumerate() {
             let want = focused == Some(i) && !self.user_paused && !s.ended;
             if want {
-                if let Some(h) = fg {
+                if let Some(h) = fg
+                    && (s.pid == 0 || fg_pid == s.pid)
+                {
                     s.hwnd = h;
                 }
                 if s.rec.is_none() {
-                    s.resume(&self.ctx, fg.unwrap_or(s.hwnd));
+                    s.resume(&self.ctx, s.hwnd);
                 }
             } else {
                 s.pause(&mut self.ctx);

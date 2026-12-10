@@ -1,11 +1,20 @@
-# Clipper
+<p align="center">
+  <img src="app/crates/clipper-app/ui/img/logo.svg" alt="Clipper logo" width="120">
+</p>
 
-A Windows clipping app that stays out of sight, notices good moments, and saves them for you.
+<h1 align="center">Clipper</h1>
 
-It follows **LIPS**: **L**ightweight, **I**ntuitive, **P**retty, **S**mart. Everything runs locally. There is no account, upload, or telemetry.
+<p align="center">
+  A Windows clipping app that stays out of sight, notices good moments, and saves them for you.
+</p>
 
-- `clipper-recorder.exe` is always on: capture, replay buffer, detection, tray icon.
-- `clipper.exe` is the Tauri window: review, trim, copy (under Discord's 20 MB limit), settings. It starts the recorder if needed, and quits with it.
+## What it does
+- **Always recording, never in the way.** Clipper keeps a short rolling replay buffer and lives in your system tray.
+- **Finds the good moments.** It detects highlights automatically, so you don't have to remember to hit save.
+- **Save on demand.** Press **Ctrl+Shift+F10** to keep the last 30 seconds and the next 8.
+- **Review and trim.** Open the window to watch, trim, and tweak your clips.
+- **Share anywhere.** Copy a clip sized to fit under Discord's 20 MB limit.
+- **Private by design.** Everything runs on your PC. No account, no uploads, no telemetry.
 
 ## Install
 Windows 11, 64-bit. Download from the [latest release](https://github.com/big-b-automotive/clipper/releases/latest):
@@ -13,23 +22,13 @@ Windows 11, 64-bit. Download from the [latest release](https://github.com/big-b-
 - `Clipper-X.Y.Z-setup.exe` installs for your user only (no admin rights) and updates itself.
 - `Clipper-X.Y.Z.zip` is the portable version: unzip anywhere and run `clipper.exe`.
 
-Both include FFmpeg and the voice model. `SHA256SUMS` lists checksums. The installer is not code-signed, so Windows SmartScreen may warn on first run.
+Both include FFmpeg and the voice model. The installer is not code-signed, so Windows SmartScreen may warn on first run. `SHA256SUMS` lists checksums if you want to verify the download.
 
-Uninstalling keeps your clips (`Videos\Clipper`) and settings (`%APPDATA%\Clipper`).
+## Your files
+Clips are saved to `Videos\Clipper` and settings to `%APPDATA%\Clipper`. Uninstalling keeps both.
 
-## Build from source
-Requires Windows 11, the toolchain in `app/rust-toolchain.toml`, and MSVC build tools. FFmpeg is not needed to build, only to run: put an `ffmpeg.exe` beside the binaries or on `PATH`.
-
-    cd app
-    cargo build --release
-    target\release\clipper.exe
-
-`clipper.exe` starts the recorder if it is not running. To run only the recorder, start `target\release\clipper-recorder.exe`. To make the installer yourself, see [Releasing](docs/DEVELOPMENT.md#releasing).
-
-Default hotkeys: **Ctrl+Shift+F10** saves the last 30 seconds and the next 8. **Ctrl+Shift+F9** marks a good moment (developer mode only).
-
-## Documentation
+## Learn more
 - [Product](docs/PRODUCT.md): goals, behavior, and limits
-- [Architecture](docs/ARCHITECTURE.md): processes, crates, files, and module contracts
 - [Detection](docs/DETECTION.md): how moments are found, and how to tune it
-- [Development](docs/DEVELOPMENT.md): conventions, testing, and known risks
+- [Architecture](docs/ARCHITECTURE.md): processes, crates, files, and module contracts
+- [Development](docs/DEVELOPMENT.md): building from source, conventions, testing, and releasing

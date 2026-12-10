@@ -1,5 +1,19 @@
 # Development
 
+## Building from source
+Requires Windows 11, the toolchain in `app/rust-toolchain.toml`, and MSVC build tools. FFmpeg is not needed to build, only to run: put an `ffmpeg.exe` beside the binaries or on `PATH`.
+
+    cd app
+    cargo build --release
+    target\release\clipper.exe
+
+- `clipper-recorder.exe` is the always-on process: capture, replay buffer, detection, tray icon.
+- `clipper.exe` is the Tauri window. It starts the recorder if needed, and quits with it. To run only the recorder, start `target\release\clipper-recorder.exe`.
+- Default hotkeys: **Ctrl+Shift+F10** saves the last 30 seconds and the next 8. **Ctrl+Shift+F9** marks a good moment (developer mode only).
+
+To make the installer yourself, see [Releasing](#releasing).
+
+## Conventions
 - From `app/`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` must pass. CI runs the same.
 - **Set `CLIPPER_HOME`** to a temp folder when testing. It relocates all config and clips.
 - No `unwrap`/`panic` on recording paths. A failed track or device degrades the clip; it never kills the recorder.

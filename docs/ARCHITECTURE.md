@@ -2,7 +2,7 @@
 
 ## Processes
 **clipper-recorder** (always on) captures, detects, saves, and owns the tray icon, hotkeys and toast. It links no UI framework.
-**clipper-app** (on demand) is the UI window. It is single-instance and quits when closed. `clipper-app --review <game-id>` opens on that game's unreviewed clips.
+**clipper-app** (on demand) is the Tauri window. It is single-instance and quits when closed. `clipper-app --review <game-id>` opens on that game's unreviewed clips.
 
 They share only files. Writers use temp file + rename. Readers poll modification times (1 s) and tolerate missing or malformed files.
 
@@ -13,7 +13,7 @@ They share only files. Writers use temp file + rename. Readers poll modification
 | `clipper-video` | Window capture, H.264 encoding, video features | Yes |
 | `clipper-audio` | Per-process capture, categories, audio features, keyword spotting | Yes |
 | `clipper-recorder` | Session lifecycle, saving, tray, hotkeys, toast, sound | Yes |
-| `clipper-app` | UI, playback, trim, copy (framework undecided, see DEVELOPMENT.md) | Yes |
+| `clipper-app` | UI, playback, trim, copy (Tauri 2) | Yes |
 
 ## Files
 Root is `CLIPPER_HOME` if set (both trees under it), otherwise as below.

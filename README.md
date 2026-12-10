@@ -5,7 +5,7 @@ A Windows clipping app that stays out of sight, notices good moments, and saves 
 It follows **LIPS**: **L**ightweight, **I**ntuitive, **P**retty, **S**mart. Everything runs locally. There is no account, upload, or telemetry.
 
 - `clipper-recorder.exe` is always on: capture, replay buffer, detection, tray icon.
-- `clipper-app.exe` is the UI window: review, trim, copy, settings. It exits fully when closed.
+- `clipper-app.exe` is the Tauri window: review, trim, copy, settings. It exits fully when closed.
 
 ## Run from source
 Requires Windows 11, the toolchain in `rust-toolchain.toml`, MSVC build tools, and `ffmpeg`/`ffprobe` on `PATH`.

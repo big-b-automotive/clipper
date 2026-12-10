@@ -56,16 +56,17 @@ impl Default for Config {
             library_cap_gb: 10.0,
             expire_days: 7,
             developer_mode: false,
+            // Alt+F9/F10 and Alt+Shift+F10 belong to NVIDIA's recorder.
             save_hotkey: Hotkey {
-                ctrl: false,
-                alt: true,
-                shift: false,
+                ctrl: true,
+                alt: false,
+                shift: true,
                 vk: 0x79,
             },
             mark_hotkey: Hotkey {
-                ctrl: false,
-                alt: true,
-                shift: false,
+                ctrl: true,
+                alt: false,
+                shift: true,
                 vk: 0x78,
             },
             phrases: vec![

@@ -199,14 +199,12 @@ jobs:
           & $iscc "/DAppVersion=$env:VERSION" "/DStage=$stage" "/O$out" app\installer\clipper.iss
           if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }
 
-      - name: Checksums
+      - name: Check outputs
         run: |
           set -euo pipefail
           cd dist
           ls -l
           test -f "Clipper-$VERSION.zip" && test -f "Clipper-$VERSION-setup.exe"
-          sha256sum "Clipper-$VERSION.zip" "Clipper-$VERSION-setup.exe" > SHA256SUMS
-          cat SHA256SUMS
 
       - uses: actions/upload-artifact@v7
         with:
@@ -244,7 +242,7 @@ jobs:
           {
             echo "Install with \`Clipper-$VERSION-setup.exe\` (no admin rights needed), or unzip \`Clipper-$VERSION.zip\` to run it without installing. Windows 11, x64."
             echo
-            echo "SHA256SUMS lists the checksums. ffmpeg.exe is FFmpeg under the GPL; its source is in [$FFMPEG_TAG](https://github.com/$GH_REPO/releases/tag/$FFMPEG_TAG)."
+            echo "ffmpeg.exe is FFmpeg under the GPL; its source is in [$FFMPEG_TAG](https://github.com/$GH_REPO/releases/tag/$FFMPEG_TAG)."
             echo
           } > notes.md
           flags=(--draft --verify-tag --title "Clipper $VERSION" --notes-file notes.md --generate-notes)
@@ -252,7 +250,7 @@ jobs:
           [ "$PRERELEASE" = true ] && flags+=(--prerelease)
           # Draft first, so a failed upload never leaves a public release without its files.
           gh release create "$TAG" "${flags[@]}" \
-            "Clipper-$VERSION-setup.exe" "Clipper-$VERSION.zip" SHA256SUMS
+            "Clipper-$VERSION-setup.exe" "Clipper-$VERSION.zip"
           if [ "$PRERELEASE" = true ]; then
             gh release edit "$TAG" --draft=false --prerelease --latest=false
           else

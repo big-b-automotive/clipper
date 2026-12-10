@@ -13,7 +13,7 @@ export const store = {
   unreviewed: 0,
   status: null,
   config: null,
-  kws: { installed: false, dir: '', recorderFound: true },
+  kws: { installed: false, dir: '' },
   loaded: false,
   // Library filters live here so they survive a trip into the player.
   filter: { review: 'all', game: '', search: '', date: '' },
@@ -72,7 +72,7 @@ export async function refreshStatus() {
 export async function refreshConfig() {
   const c = await api.getConfig();
   store.config = c.config;
-  store.kws = { installed: c.kws_installed, dir: c.kws_dir, recorderFound: c.recorder_found };
+  store.kws = { installed: c.kws_installed, dir: c.kws_dir };
   notify('config');
 }
 

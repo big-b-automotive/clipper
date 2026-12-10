@@ -642,8 +642,16 @@ mod tests {
 
     // ---- real FFmpeg (skipped when ffmpeg/ffprobe are not installed)
 
+    /// A console program without a console window: dozens of them pop up otherwise.
+    fn hidden(name: &str) -> Command {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new(name);
+        c.creation_flags(0x0800_0000);
+        c
+    }
+
     fn tool(name: &str) -> bool {
-        Command::new(name)
+        hidden(name)
             .arg("-version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -654,7 +662,7 @@ mod tests {
     /// 6 s, 5 titled audio tracks (first default) and a cover, like a recorded clip.
     fn sample(dir: &Path) -> PathBuf {
         let jpg = dir.join("cover.jpg");
-        let ok = Command::new("ffmpeg")
+        let ok = hidden("ffmpeg")
             .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i"])
             .arg("testsrc2=size=640x360:rate=1")
             .args(["-frames:v", "1"])
@@ -664,7 +672,7 @@ mod tests {
             .success();
         assert!(ok);
         let out = dir.join("src.mp4");
-        let mut c = Command::new("ffmpeg");
+        let mut c = hidden("ffmpeg");
         c.args([
             "-y",
             "-loglevel",
@@ -717,7 +725,7 @@ mod tests {
     }
 
     fn streams(path: &Path) -> serde_json::Value {
-        let out = Command::new("ffprobe")
+        let out = hidden("ffprobe")
             .args([
                 "-v",
                 "error",

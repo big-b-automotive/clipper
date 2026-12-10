@@ -1,8 +1,7 @@
-//! Recorder status as the window shows it, and launching the recorder when it is not running.
+//! Recorder status as the window shows it, and whether the recorder is running at all.
 
 use clipper_core::{paths, status::Status};
 use serde::Serialize;
-use std::path::PathBuf;
 
 /// Documented in `Status`: stale after 6 s means not running.
 const STALE_S: u64 = 6;
@@ -61,30 +60,69 @@ pub fn current() -> StatusDto {
     dto(paths::read_json(&paths::status_file()), now_unix())
 }
 
-/// The recorder ships next to the window, so never search PATH for it.
-pub fn recorder_exe() -> Option<PathBuf> {
-    let p = std::env::current_exe()
-        .ok()?
-        .parent()?
-        .join("clipper-recorder.exe");
-    p.is_file().then_some(p)
+/// Is the recorder process there? Unlike `live`, this notices at once when it exits or crashes.
+pub fn is_running() -> bool {
+    mutex_exists(&paths::recorder_mutex())
 }
 
-pub fn launch() -> anyhow::Result<()> {
-    use std::os::windows::process::CommandExt;
-    // DETACHED_PROCESS | CREATE_NO_WINDOW: the recorder must outlive this window.
-    const FLAGS: u32 = 0x0000_0008 | 0x0800_0000;
-    let exe = recorder_exe()
-        .ok_or_else(|| anyhow::anyhow!("clipper-recorder.exe was not found next to the app"))?;
-    std::process::Command::new(exe)
-        .creation_flags(FLAGS)
-        .spawn()?;
-    Ok(())
+fn mutex_exists(name: &str) -> bool {
+    use windows::{
+        Win32::{
+            Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND},
+            System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE},
+        },
+        core::HSTRING,
+    };
+    // SAFETY: the handle is closed right away; keeping it would keep the mutex alive.
+    unsafe {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &HSTRING::from(name)) {
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                true
+            }
+            // Any other error, such as access denied by an elevated recorder, means it exists.
+            Err(e) => e.code() != ERROR_FILE_NOT_FOUND.to_hresult(),
+        }
+    }
+}
+
+/// Tells the user why the window does not open.
+pub fn explain_not_running() {
+    use windows::{
+        Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW},
+        core::w,
+    };
+    // SAFETY: static strings and no owner window.
+    unsafe {
+        MessageBoxW(
+            None,
+            w!(
+                "Clipper isn't running. Start clipper-recorder first, then open this window from its tray icon."
+            ),
+            w!("Clipper"),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mutex_lives_only_as_long_as_its_owner() {
+        use windows::{
+            Win32::{Foundation::CloseHandle, System::Threading::CreateMutexW},
+            core::HSTRING,
+        };
+        let name = format!("Local\\ClipperTest-{}", std::process::id());
+        assert!(!mutex_exists(&name));
+        // SAFETY: our own handle.
+        let h = unsafe { CreateMutexW(None, false, &HSTRING::from(name.as_str())) }.unwrap();
+        assert!(mutex_exists(&name));
+        unsafe { CloseHandle(h) }.unwrap();
+        assert!(!mutex_exists(&name));
+    }
 
     #[test]
     fn fresh_stale_and_missing() {

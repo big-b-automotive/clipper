@@ -84,7 +84,6 @@ pub struct ConfigDto {
     config: Config,
     kws_installed: bool,
     kws_dir: String,
-    recorder_found: bool,
 }
 
 #[tauri::command]
@@ -94,7 +93,6 @@ pub fn get_config() -> ConfigDto {
         config: Config::load(),
         kws_installed: settings::kws_installed(&dir),
         kws_dir: dir.display().to_string(),
-        recorder_found: recorder::recorder_exe().is_some(),
     }
 }
 
@@ -187,11 +185,6 @@ pub async fn browse_game(window: WebviewWindow) -> Res<Option<String>> {
     tauri::async_runtime::spawn_blocking(move || apps::browse(hwnd))
         .await
         .map_err(err)
-}
-
-#[tauri::command]
-pub fn start_recorder() -> Res<()> {
-    recorder::launch().map_err(err)
 }
 
 #[tauri::command]

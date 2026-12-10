@@ -73,7 +73,7 @@ function drawChrome() {
   const cls = !s.running ? 'off' : s.problem ? 'warn' : s.recording ? 'rec' : 'idle';
   statusEl.className = `status ${cls}`;
   let text;
-  if (!s.running) text = "Recorder isn't running";
+  if (!s.running) text = "The recorder isn't responding";
   else if (s.problem) text = s.problem;
   else if (s.paused) text = 'Paused';
   else if (s.recording) text = `Recording ${s.recording}`;
@@ -82,15 +82,6 @@ function drawChrome() {
   // Which program, when one is being recorded or waiting in the background (ids may be missing).
   const gid = !s.running || s.problem || s.paused ? null : s.recording ? s.recording_id : s.background ? s.background_id : null;
   append(statusEl, [h('span', { class: 'dot', 'aria-hidden': 'true' }), gid ? gameIcon(gid, 16) : null, h('span', { class: 'status-text', text, title: text })]);
-  if (!s.running) {
-    statusEl.append(h('button', {
-      class: 'btn small', type: 'button', onclick: async (e) => {
-        e.currentTarget.disabled = true;
-        try { await api.startRecorder(); toast('Starting the recorder'); } catch (err) { toast(String(err), { kind: 'error', ms: 6000 }); }
-        setTimeout(() => { e.currentTarget.disabled = false; }, 4000);
-      },
-    }, 'Start'));
-  }
   if (cls === 'idle' && !s.paused) {
     statusEl.append(addGame.button);
     if (hadFocus) addGame.button.focus();

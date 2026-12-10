@@ -75,13 +75,9 @@ fn parse_args(args: impl Iterator<Item = String>) -> Args {
     a
 }
 
-/// One instance per data folder, so a test run with `CLIPPER_HOME` cannot collide with the real one.
+/// One instance per data folder. The window also watches this mutex to tell whether we run.
 fn single_instance() -> bool {
-    let dir = paths::data_dir().to_string_lossy().to_lowercase();
-    let hash = dir.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
-    });
-    let name: Vec<u16> = format!("Local\\ClipperRecorder-{hash:016x}")
+    let name: Vec<u16> = paths::recorder_mutex()
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();

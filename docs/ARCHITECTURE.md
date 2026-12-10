@@ -2,7 +2,7 @@
 
 ## Processes
 **clipper-recorder** (always on) captures, detects, saves, and owns the tray icon, hotkeys and toast. It links no UI framework.
-**clipper-app** (on demand) is the Tauri window. It is single-instance and quits when closed. `clipper-app --review <game-id>` opens on that game's unreviewed clips.
+**clipper-app** (on demand) is the Tauri window. It is single-instance, opens only while the recorder runs (it watches the recorder's mutex), and quits when closed or when the recorder exits. `clipper-app --review <game-id>` opens on that game's unreviewed clips.
 
 They share only files. Writers use temp file + rename. Readers poll modification times (1 s) and tolerate missing or malformed files.
 

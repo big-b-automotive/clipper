@@ -12,6 +12,16 @@ pub fn data_dir() -> PathBuf {
     home().map_or_else(|| env_dir("APPDATA").join("Clipper"), |h| h.join("data"))
 }
 
+/// The mutex the recorder holds while it runs. One per data folder, so a test run with
+/// `CLIPPER_HOME` cannot collide with the real one.
+pub fn recorder_mutex() -> String {
+    let dir = data_dir().to_string_lossy().to_lowercase();
+    let hash = dir.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    });
+    format!("Local\\ClipperRecorder-{hash:016x}")
+}
+
 pub fn clips_dir() -> PathBuf {
     home().map_or_else(
         || env_dir("USERPROFILE").join("Videos").join("Clipper"),

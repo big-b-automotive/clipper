@@ -353,7 +353,6 @@ export function createLibrary({ openClip, goSettings }) {
     const f = store.filter;
     const hasAny = store.clips.length > 0 || store.pending.length > 0;
     const key = store.config ? hotkeyLabel(store.config.save_hotkey) : null;
-    const running = store.status && store.status.running;
     if (hasAny) {
       const caughtUp = f.review === 'unreviewed' && !hasFilters(f);
       return h('div', { class: 'empty' },
@@ -369,7 +368,6 @@ export function createLibrary({ openClip, goSettings }) {
       h('h2', { text: 'Nothing clipped yet' }),
       h('p', {}, 'Play a game. Clipper watches for the moments you react to and saves them here.'),
       key ? h('p', {}, 'Missed one? Press ', h('kbd', { text: key }), ' to save the last 30 seconds.') : null,
-      running ? null : h('p', { class: 'muted', text: "The recorder isn't running yet. Start it from the top bar." }),
       h('button', { class: 'btn ghost', type: 'button', onclick: goSettings }, icon('sliders', 16), 'Adjust sensitivity'));
   }
 

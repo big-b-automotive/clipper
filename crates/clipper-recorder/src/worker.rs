@@ -604,7 +604,7 @@ fn launch_review(game_id: &str) {
         tracing::info!("clipper-app.exe not found; skipping review");
         return;
     }
-    // DETACHED_PROCESS: the app outlives us and must not inherit a console.
+    // DETACHED_PROCESS: the app must not inherit a console.
     match Command::new(exe)
         .args(["--review", game_id])
         .creation_flags(0x0000_0008)

@@ -220,7 +220,7 @@ pub fn open_app() {
         tracing::warn!("clipper-app.exe not found next to the recorder");
         return;
     }
-    // DETACHED_PROCESS: the app must outlive us and never share our console.
+    // DETACHED_PROCESS: the app must never share our console.
     if let Err(e) = Command::new(&exe).creation_flags(0x0000_0008).spawn() {
         tracing::warn!("could not open app: {e}");
     }

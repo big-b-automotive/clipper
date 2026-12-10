@@ -701,8 +701,16 @@ mod tests {
 
     // ---- real FFmpeg round trips (skipped when ffmpeg/ffprobe are not installed)
 
+    /// A console program without a console window: dozens of them pop up otherwise.
+    fn hidden(name: &str) -> Command {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new(name);
+        c.creation_flags(0x0800_0000);
+        c
+    }
+
     fn tool(name: &str) -> bool {
-        Command::new(name)
+        hidden(name)
             .arg("-version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -711,7 +719,7 @@ mod tests {
     }
 
     fn probe(path: &Path) -> (usize, usize, f64) {
-        let out = Command::new("ffprobe")
+        let out = hidden("ffprobe")
             .args([
                 "-v",
                 "error",
@@ -739,7 +747,7 @@ mod tests {
 
     fn sample(dir: &Path) -> PathBuf {
         let out = dir.join("src.mp4");
-        let mut c = Command::new("ffmpeg");
+        let mut c = hidden("ffmpeg");
         c.args([
             "-y",
             "-loglevel",

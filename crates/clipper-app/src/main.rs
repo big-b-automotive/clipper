@@ -59,6 +59,12 @@ fn focus_main(app: &tauri::AppHandle) {
 }
 
 fn main() {
+    // The window belongs to the recorder: it opens only while the recorder runs, and closes
+    // when it quits.
+    if !recorder::is_running() {
+        recorder::explain_not_running();
+        return;
+    }
     let args: Vec<String> = std::env::args().collect();
     let state = Arc::new(AppState {
         pending: Mutex::new(pending::PendingDeletes::default()),
@@ -113,7 +119,7 @@ fn main() {
                 chrome::tint_title_bar(h.0 as isize);
                 chrome::set_icons(h.0 as isize);
             }
-            // Also done by the recorder, which may not be running.
+            // Also done by the recorder, but only now and then.
             // Before tidy: an original left by a cut-short trim must be back in place, or its
             // clip would look deleted.
             trim::recover(&clipper_core::paths::clips_dir());
@@ -126,10 +132,17 @@ fn main() {
                 Duration::from_secs(86_400),
                 std::time::SystemTime::now(),
             );
+            let handle = app.handle().clone();
             let s = bg_state.clone();
             std::thread::spawn(move || {
                 loop {
                     std::thread::sleep(Duration::from_millis(500));
+                    if !recorder::is_running() {
+                        // Same as closing the window; `RunEvent::Exit` commits what is pending.
+                        commands::cancel_all_exports(&s);
+                        handle.exit(0);
+                        return;
+                    }
                     commands::commit_due(&s);
                 }
             });
@@ -158,7 +171,6 @@ fn main() {
             commands::open_apps,
             commands::set_game,
             commands::browse_game,
-            commands::start_recorder,
             commands::initial_review,
             commands::export_clip,
             commands::cancel_export,

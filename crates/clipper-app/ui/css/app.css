@@ -114,6 +114,29 @@ code { font: 12px var(--mono); color: var(--text); user-select: text; word-break
 .status.off { border-color: var(--line-strong); }
 .status.off .dot { background: transparent; border: 2px solid var(--faint); }
 .status.off .status-text { color: var(--muted); }
+
+.add-btn { display: inline-flex; align-items: center; gap: 3px; height: 24px; padding: 0 8px; margin-left: 2px; border: 0; border-radius: 999px; background: transparent; color: var(--faint); font-weight: 500; transition: background 0.12s, color 0.12s; }
+.add-btn:hover, .add-btn[aria-expanded="true"] { background: var(--raised-2); color: var(--text); }
+.add-btn:focus-visible { border-radius: 999px; outline-offset: 0; }
+.add-btn .icon { transition: transform 0.12s; }
+.add-btn[aria-expanded="true"] .icon { transform: rotate(180deg); }
+
+.add-menu { position: fixed; z-index: 40; width: 320px; max-height: min(460px, calc(100vh - 80px)); display: flex; flex-direction: column; padding: 6px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5); }
+.add-head { padding: 8px 10px 8px; }
+.add-head strong { display: block; font-weight: 600; }
+.add-head span { color: var(--muted); font-size: 12.5px; }
+.add-list { overflow-y: auto; min-height: 0; }
+.add-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border: 0; border-radius: var(--radius-s); background: transparent; text-align: left; }
+.add-item:hover, .add-item:focus-visible { background: #262e37; }
+.add-item:focus-visible { outline-offset: -2px; border-radius: var(--radius-s); }
+.add-item .names { flex: 1; min-width: 0; }
+.add-item .names > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.add-item .exe { color: var(--muted); font-size: 12px; }
+.add-item > .icon { color: var(--muted); }
+.add-item[aria-checked="true"] > .icon { color: var(--ok); }
+.add-empty { padding: 8px 10px 12px; color: var(--muted); font-size: 13px; }
+.add-foot { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line-strong); }
+
 @keyframes pulse { 50% { box-shadow: 0 0 0 5px rgba(255, 93, 77, 0); } }
 
 .main { flex: 1; min-height: 0; position: relative; }

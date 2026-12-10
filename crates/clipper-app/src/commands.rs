@@ -1,7 +1,7 @@
 //! Tauri commands: thin wrappers that validate input and delegate to the testable modules.
 
 use crate::{
-    clipboard,
+    apps, clipboard,
     clips::{self, ClipKey, Listing},
     export,
     pending::PendingDeletes,
@@ -147,6 +147,32 @@ pub fn reset_learning(state: St) -> Res<()> {
     let mut l = Learned::load();
     l.reset();
     l.save().map_err(err)
+}
+
+#[tauri::command]
+pub fn open_apps() -> Vec<apps::OpenApp> {
+    apps::open_apps(&Config::load().games)
+}
+
+#[tauri::command]
+pub fn set_game(state: St, exe: String, on: bool) -> Res<()> {
+    if !apps::valid_exe(&exe) {
+        return Err("That isn't a program Clipper can watch for.".into());
+    }
+    let _g = lock(&state.io);
+    let old = Config::load();
+    let mut new = old.clone();
+    apps::set_game(&mut new, &exe, on);
+    settings::sanitize(new, &old).save().map_err(err)
+}
+
+/// Async so the dialog blocks a worker thread, not the window.
+#[tauri::command]
+pub async fn browse_game(window: WebviewWindow) -> Res<Option<String>> {
+    let hwnd = window.hwnd().map_err(err)?.0 as isize;
+    tauri::async_runtime::spawn_blocking(move || apps::browse(hwnd))
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]

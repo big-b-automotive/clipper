@@ -5,6 +5,7 @@ import { createLibrary } from './library.js';
 import { createPlayer } from './player.js';
 import { createSettings } from './settings.js';
 import { createHelp } from './help.js';
+import { createAddGame } from './addgame.js';
 import { h, icon, clear, append, bytes } from './util.js';
 
 const app = document.getElementById('app');
@@ -27,6 +28,9 @@ initToasts(app);
 
 const help = createHelp();
 app.append(help.el);
+
+const addGame = createAddGame({ onChange: () => { if (view === 'settings') settings.show(); } });
+app.append(addGame.menu);
 
 const library = createLibrary({ openClip, goSettings: () => go('settings') });
 const player = createPlayer({ exit: () => go('library'), showHelp: () => help.open() });
@@ -59,8 +63,10 @@ function openClip(clip, list) {
 // ---- chrome drawing
 function drawChrome() {
   const s = store.status;
-  clear(statusEl);
   if (!s) return;
+  // Rebuilding the pill would steal focus from the Add button.
+  const hadFocus = document.activeElement === addGame.button;
+  clear(statusEl);
   const cls = !s.running ? 'off' : s.problem ? 'warn' : s.recording ? 'rec' : 'idle';
   statusEl.className = `status ${cls}`;
   let text;
@@ -79,6 +85,10 @@ function drawChrome() {
       },
     }, 'Start'));
   }
+  if (cls === 'idle' && !s.paused) {
+    statusEl.append(addGame.button);
+    if (hadFocus) addGame.button.focus();
+  } else addGame.close();
   clear(storageEl);
   if (store.loaded) {
     const frac = store.cap > 0 ? Math.min(1, store.used / store.cap) : 0;
@@ -104,6 +114,7 @@ subscribe((what) => {
 
 // ---- keyboard
 window.addEventListener('keydown', (e) => {
+  if (addGame.isOpen()) { addGame.onKey(e); return; }
   if (settings.capturing()) { settings.onKey(e); return; }
   if (help.isOpen()) {
     if (e.key === 'Escape' || e.key === '?') { e.preventDefault(); help.close(); }

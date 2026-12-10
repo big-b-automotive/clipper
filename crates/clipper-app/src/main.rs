@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod apps;
 mod chrome;
 mod cli;
 mod clipboard;
@@ -133,6 +134,9 @@ fn main() {
             commands::rename_clip,
             commands::open_folder,
             commands::reset_learning,
+            commands::open_apps,
+            commands::set_game,
+            commands::browse_game,
             commands::start_recorder,
             commands::initial_review,
             commands::export_clip,

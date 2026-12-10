@@ -42,6 +42,7 @@ const ICONS = {
   folder: { d: 'M3.5 7v11h17V9H12l-2-2.5z' },
   back: { d: 'M15 5l-7 7 7 7' },
   prev: { d: 'M15 5l-7 7 7 7' },
+  down: { d: 'M6 9.5l6 6 6-6' },
   next: { d: 'M9 5l7 7-7 7' },
   sliders: { d: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5' },
   grid: { d: 'M4.5 4.5h6v6h-6zM13.5 4.5h6v6h-6zM4.5 13.5h6v6h-6zM13.5 13.5h6v6h-6z' },

@@ -6,7 +6,7 @@ use crate::{
     export,
     pending::PendingDeletes,
     recorder::{self, StatusDto},
-    settings, trim,
+    settings, trim, update,
 };
 use clipper_core::{
     config::Config,
@@ -88,10 +88,11 @@ pub struct ConfigDto {
 
 #[tauri::command]
 pub fn get_config() -> ConfigDto {
-    let dir = paths::kws_dir();
+    // The recorder asks the same function, so this is the folder it really loads from.
+    let dir = paths::kws_model_dir();
     ConfigDto {
         config: Config::load(),
-        kws_installed: settings::kws_installed(&dir),
+        kws_installed: paths::holds_kws_model(&dir),
         kws_dir: dir.display().to_string(),
     }
 }
@@ -461,4 +462,93 @@ pub fn undo_trim(state: St, game_id: String, id: String) -> bool {
             false
         }
     }
+}
+
+// ---- start with Windows, version and updates
+
+#[tauri::command]
+pub fn get_autostart() -> bool {
+    clipper_win::autostart::enabled()
+}
+
+/// Returns what the registry says afterwards, which is what the switch shows.
+#[tauri::command]
+pub fn set_autostart(on: bool) -> Res<bool> {
+    if on && !clipper_win::autostart::sibling_recorder().is_some_and(|p| p.is_file()) {
+        return Err("clipper-recorder.exe is missing from the Clipper folder.".into());
+    }
+    clipper_win::autostart::set(on).map_err(err)?;
+    Ok(clipper_win::autostart::enabled())
+}
+
+#[tauri::command]
+pub fn update_info() -> update::UpdateInfo {
+    update::info(Config::load().check_updates)
+}
+
+/// "Check now": asks GitHub regardless of the daily limit and says why if it cannot.
+#[tauri::command]
+pub async fn check_update() -> Res<update::UpdateInfo> {
+    tauri::async_runtime::spawn_blocking(|| update::check(&update::Base::from_env(), true))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub fn open_release(version: String) -> Res<()> {
+    update::open_release_page(&update::Base::from_env(), &version)
+}
+
+#[derive(Serialize, Clone)]
+struct UpdateEvent {
+    state: &'static str,
+    done: u64,
+    total: u64,
+}
+
+/// Downloads and starts the installer; the installer then closes this window.
+#[tauri::command]
+pub async fn install_update(app: AppHandle, state: St<'_>, version: String) -> Res<()> {
+    let version = update::Version::parse(&version).ok_or("That is not a version number.")?;
+    if !update::is_installed() {
+        return Err("This copy was not installed with the setup program. Download the new version from the release page.".into());
+    }
+    let state = Arc::clone(&*state);
+    let claim = update::Claim::take().ok_or("An update is already in progress.")?;
+    let busy_state = state.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let base = update::Base::from_env();
+        let busy = || {
+            update::busy_reason(
+                &busy_state,
+                recorder::live().is_some_and(|s| s.recording.is_some()),
+            )
+        };
+        let progress = |p: update::Progress| {
+            let _ = app.emit(
+                "update-progress",
+                UpdateEvent {
+                    state: p.state,
+                    done: p.done,
+                    total: p.total,
+                },
+            );
+        };
+        update::install(
+            version,
+            &update::Install {
+                base: &base,
+                dir: &update::download_dir(),
+                busy: &busy,
+                progress: &progress,
+                launch: &update::launch_setup,
+            },
+        )
+    })
+    .await
+    .map_err(err)?;
+    if result.is_ok() {
+        claim.keep();
+    }
+    result
 }

@@ -7,11 +7,13 @@ mod clipboard;
 mod clips;
 mod commands;
 mod export;
+mod launch;
 mod pending;
 mod protocol;
 mod recorder;
 mod settings;
 mod trim;
+mod update;
 
 use commands::AppState;
 use std::{
@@ -59,10 +61,16 @@ fn focus_main(app: &tauri::AppHandle) {
 }
 
 fn main() {
-    // The window belongs to the recorder: it opens only while the recorder runs, and closes
-    // when it quits.
-    if !recorder::is_running() {
-        recorder::explain_not_running();
+    // The window belongs to the recorder: it starts one if none runs, and closes when the
+    // recorder quits.
+    let env = launch::Env {
+        running: &recorder::is_running,
+        quitting: &recorder::is_quitting,
+        spawn: &launch::spawn_recorder,
+        sleep: &std::thread::sleep,
+    };
+    if let Err(why) = launch::ensure_recorder(&env, launch::START_WAIT, launch::QUIT_WAIT) {
+        recorder::show_error(&why);
         return;
     }
     let args: Vec<String> = std::env::args().collect();
@@ -132,6 +140,19 @@ fn main() {
                 Duration::from_secs(86_400),
                 std::time::SystemTime::now(),
             );
+            let checker = app.handle().clone();
+            std::thread::spawn(move || {
+                // Not while the window is still coming up.
+                std::thread::sleep(Duration::from_secs(5));
+                loop {
+                    let on = clipper_core::config::Config::load().check_updates;
+                    if update::check_if_due(&update::Base::from_env(), on) {
+                        let _ = checker.emit("update-changed", ());
+                    }
+                    // Due only about once a day; this just notices when a long-open window gets there.
+                    std::thread::sleep(Duration::from_secs(3600));
+                }
+            });
             let handle = app.handle().clone();
             let s = bg_state.clone();
             std::thread::spawn(move || {
@@ -176,6 +197,12 @@ fn main() {
             commands::cancel_export,
             commands::trim_clip,
             commands::undo_trim,
+            commands::get_autostart,
+            commands::set_autostart,
+            commands::update_info,
+            commands::check_update,
+            commands::open_release,
+            commands::install_update,
         ])
         .build(tauri::generate_context!());
 

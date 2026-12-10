@@ -1,0 +1,26 @@
+# Config for cargo-about, which writes THIRD-PARTY-LICENSES.html for the installer and the zip.
+# A crate under a license that is not listed fails the release on purpose: someone has to read it.
+accepted = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "MIT-0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "CC0-1.0",
+    "0BSD",
+    "BSL-1.0",
+    "Unlicense",
+    "CDLA-Permissive-2.0",
+    "bzip2-1.0.6",
+]
+# The shipped binaries are Windows only.
+targets = ["x86_64-pc-windows-msvc"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# Our own crates are unpublished (publish = false).
+private = { ignore = true }

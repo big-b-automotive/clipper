@@ -1,0 +1,64 @@
+# Checks the Rust workspace. Runs only when something under app/ changes, so website/ edits
+# (and anything else outside app/) cost nothing.
+name: ci
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - ".github/workflows/ci.yml"
+  pull_request:
+    paths:
+      - "app/**"
+      - ".github/workflows/ci.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install   # reads rust-toolchain.toml
+      - run: cargo fmt --all --check
+
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+      # `-D warnings` after `--` only turns rustc and clippy lints into errors. The LNK4098 linker
+      # warning (see docs/DEVELOPMENT.md) is not one, so it does not fail the job.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Some tests cut and export real video, which needs ffmpeg and ffprobe on PATH.
+      - run: choco install ffmpeg --no-progress -y
+      - name: Test
+        env:
+          CLIPPER_HOME: ${{ runner.temp }}\clipper-home
+        run: |
+          mkdir -p "$CLIPPER_HOME"
+          cargo test --workspace --locked

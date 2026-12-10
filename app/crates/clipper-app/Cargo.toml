@@ -20,6 +20,9 @@ tracing.workspace = true
 tauri = { version = "2", features = ["custom-protocol"] }
 tauri-plugin-single-instance = "2"
 trash = "5"
+# Windows' own TLS (schannel): no second TLS stack and no async runtime for one GET a day.
+ureq = { version = "2", default-features = false, features = ["native-tls"] }
+sha2 = "0.11"
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
@@ -29,6 +32,7 @@ windows = { workspace = true, features = [
     "Win32_System_Memory",
     "Win32_System_Threading",
     "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

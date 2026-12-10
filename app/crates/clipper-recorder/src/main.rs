@@ -9,6 +9,7 @@ mod detect;
 mod icons;
 mod log;
 mod names;
+mod quit;
 mod saver;
 mod shared;
 mod sound;
@@ -40,6 +41,9 @@ struct Args {
     render_toast: Option<PathBuf>,
     render_warning: bool,
     toast_capturable: bool,
+    /// Started by the window or the installer: stay silent even if a recorder already runs.
+    background: bool,
+    quit: bool,
 }
 
 fn parse_hwnd(s: &str) -> Option<isize> {
@@ -49,7 +53,8 @@ fn parse_hwnd(s: &str) -> Option<isize> {
     }
 }
 
-/// Hidden test flags only; there is no user-facing CLI.
+/// `--quit` is the only flag for users (and the installer); the rest are for tests and for
+/// the window starting us.
 fn parse_args(args: impl Iterator<Item = String>) -> Args {
     let mut a = Args::default();
     let mut it = args;
@@ -69,6 +74,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Args {
                 a.opts.min_free = it.next().and_then(|v| v.parse().ok());
             }
             "--toast-capturable" => a.toast_capturable = true,
+            "--background" => a.background = true,
+            "--quit" => a.quit = true,
             _ => {}
         }
     }
@@ -96,6 +103,11 @@ fn single_instance() -> bool {
 
 fn main() {
     let args = parse_args(std::env::args().skip(1));
+    // First, before anything visible or any instance check: it must work while a recorder runs
+    // and must never start one.
+    if args.quit {
+        std::process::exit(quit::quit_running());
+    }
     // SAFETY: set once at startup before any window exists.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -112,14 +124,24 @@ fn main() {
         return;
     }
     if !single_instance() {
+        // Double-clicking the exe of a running recorder is how people look for the window.
+        // The window itself and the installer say `--background` and stay silent.
+        if !args.background {
+            ui::open_app();
+        }
         return;
     }
+    // Before the log and everything else, so `--quit` finds it at once.
+    let quit_event = quit::create_event();
     log::init();
     tracing::info!("clipper-recorder starting");
     std::panic::set_hook(Box::new(|info| tracing::error!("panic: {info}")));
 
     let (tx, rx) = mpsc::channel();
     let hotkeys = worker::hotkeys_for(&Config::load());
+    if let Some(e) = quit_event {
+        quit::watch(e, tx.clone());
+    }
     let shared = Arc::new(Shared::new(tx, hotkeys, args.toast_capturable));
     let opts = args.opts;
     let s2 = shared.clone();

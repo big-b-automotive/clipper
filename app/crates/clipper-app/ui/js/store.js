@@ -14,6 +14,8 @@ export const store = {
   status: null,
   config: null,
   kws: { installed: false, dir: '' },
+  // What the backend knows about versions: { current, latest | null, installed }.
+  update: null,
   loaded: false,
   // Library filters live here so they survive a trip into the player.
   filter: { review: 'all', game: '', search: '', date: '' },
@@ -74,6 +76,10 @@ export async function refreshConfig() {
   store.config = c.config;
   store.kws = { installed: c.kws_installed, dir: c.kws_dir };
   notify('config');
+}
+
+export async function refreshUpdate() {
+  try { store.update = await api.updateInfo(); } catch (e) { console.error('update_info failed', e); }
 }
 
 let timer = null;

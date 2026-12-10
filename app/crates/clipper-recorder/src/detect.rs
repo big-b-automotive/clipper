@@ -45,7 +45,7 @@ pub struct Lists<'a> {
     pub own_pid: u32,
 }
 
-const OWN: &[&str] = &["clipper-recorder.exe", "clipper-app.exe"];
+const OWN: &[&str] = &["clipper-recorder.exe", "clipper.exe"];
 
 const NEVER: &[&str] = &[
     // Shell and desktop.
@@ -477,8 +477,8 @@ mod tests {
 
     #[test]
     fn config_games_cannot_force_our_own_processes() {
-        let games = vec!["clipper-app.exe".to_string()];
-        let f = facts("clipper-app.exe", "");
+        let games = vec!["clipper.exe".to_string()];
+        let f = facts("clipper.exe", "");
         assert!(!is_game(&lists(&games, &[]), &f));
         let mut g = facts("whatever.exe", "");
         g.pid = 99;

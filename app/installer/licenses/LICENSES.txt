@@ -1,0 +1,30 @@
+Third-party software in Clipper
+===============================
+
+Clipper runs entirely on your PC. These are the parts of it that are not ours.
+
+ffmpeg.exe
+  FFmpeg, built with the x264 encoder. Licensed under the GNU General Public License,
+  version 2 or later. License texts: COPYING.GPLv2 (FFmpeg) and COPYING.x264 (x264).
+  Versions and the build options are in BUILDINFO.txt. The complete source code of this exact
+  build is published in the GitHub release named in FFMPEG-SOURCE.txt. ffmpeg.exe is a
+  separate program that Clipper starts.
+  The NVENC headers it is built with (nv-codec-headers) are MIT licensed.
+  FFmpeg is a trademark of Fabrice Bellard. https://ffmpeg.org
+
+Keyword spotting (voice phrases)
+  sherpa-onnx: Apache License 2.0 (Apache-2.0.txt). It is linked into the program and
+  contains ONNX Runtime, MIT license (ONNXRuntime-MIT.txt). ONNX Runtime's own notices for
+  the code it includes: https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt
+  https://github.com/k2-fsa/sherpa-onnx
+
+  Model in models\kws: sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01, trained on
+  GigaSpeech. Its model page states the Apache License 2.0 (Apache-2.0.txt).
+
+Rust libraries
+  THIRD-PARTY-LICENSES.html lists every Rust crate linked into clipper.exe and
+  clipper-recorder.exe, with its license text.
+
+Windows components
+  The window uses the Microsoft Edge WebView2 runtime that comes with Windows 11. It is not
+  part of Clipper and is not installed or changed by it.

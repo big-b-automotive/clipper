@@ -1,0 +1,260 @@
+# Pushing a tag vX.Y.Z builds, tests and publishes Clipper X.Y.Z (installer, portable zip, checksums).
+# "Run workflow" does the same without publishing: the files are only attached to the run.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: v
+        run: |
+          set -euo pipefail
+          version=$(awk '
+            /^\[workspace\.package\]/ { f = 1; next }
+            /^\[/ { f = 0 }
+            f && /^version[[:space:]]*=/ { gsub(/.*=[[:space:]]*"|".*/, ""); print; exit }
+          ' app/Cargo.toml)
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Cannot read a version from [workspace.package] in app/Cargo.toml (got '$version')"
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the workspace version v$version"
+            exit 1
+          fi
+          prerelease=false
+          [[ $version == *-* ]] && prerelease=true
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+  ffmpeg:
+    needs: version
+    uses: ./.github/workflows/ffmpeg.yml
+    permissions:
+      contents: write
+
+  build:
+    needs: [version, ffmpeg]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      FFMPEG_TAG: ${{ needs.ffmpeg.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        working-directory: app
+        run: |
+          rustup toolchain install   # reads rust-toolchain.toml
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+
+      - name: Build
+        working-directory: app
+        # The link prints LNK4098 (LIBCMT, from sherpa-onnx's static library); it is harmless.
+        run: cargo build --release --locked -p clipper-app -p clipper-recorder
+
+      - name: Download the minimal FFmpeg
+        run: |
+          set -euo pipefail
+          mkdir ffmpeg-dl
+          gh release download "$FFMPEG_TAG" --dir ffmpeg-dl \
+            --pattern ffmpeg.exe --pattern ffmpeg.exe.sha256 \
+            --pattern COPYING.GPLv2 --pattern COPYING.x264 --pattern BUILDINFO.txt
+          want=$(cut -d' ' -f1 ffmpeg-dl/ffmpeg.exe.sha256)
+          got=$(sha256sum ffmpeg-dl/ffmpeg.exe | cut -d' ' -f1)
+          if [ -z "$want" ] || [ "$want" != "$got" ]; then
+            echo "::error::ffmpeg.exe does not match its sha256 ($got, expected $want)"
+            exit 1
+          fi
+
+      - name: Download the voice model
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $name = 'sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01'
+          $url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/$name.tar.bz2"
+          $tmp = Join-Path $env:RUNNER_TEMP 'kws'
+          New-Item -ItemType Directory -Force -Path $tmp, model | Out-Null
+          Invoke-WebRequest -Uri $url -OutFile "$tmp\$name.tar.bz2"
+          # Windows' own tar reads .bz2; Git's may not.
+          & "$env:SystemRoot\System32\tar.exe" -xjf "$tmp\$name.tar.bz2" -C $tmp
+          if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+          # The archive has no published checksum, so the files are pinned instead.
+          foreach ($line in Get-Content app/installer/kws-sha256.txt) {
+            if (-not $line.Trim()) { continue }
+            $want, $file = $line.Trim() -split '\s+', 2
+            $found = Get-ChildItem -Path $tmp -Recurse -File -Filter $file | Select-Object -First 1
+            if (-not $found) { throw "$file is not in the model archive" }
+            $got = (Get-FileHash -Algorithm SHA256 -Path $found.FullName).Hash.ToLowerInvariant()
+            if ($got -ne $want) { throw "$file changed upstream (sha256 $got)" }
+            Copy-Item $found.FullName model\
+          }
+
+      - name: Install the full FFmpeg (only to generate test samples)
+        run: choco install ffmpeg --no-progress -y
+
+      - name: Test
+        working-directory: app
+        env:
+          # The code under test runs the minimal build; `ffmpeg` on PATH (the full one) only makes samples.
+          CLIPPER_TEST_FFMPEG: ${{ github.workspace }}\ffmpeg-dl\ffmpeg.exe
+          CLIPPER_HOME: ${{ runner.temp }}\clipper-home
+        run: |
+          mkdir -p "$CLIPPER_HOME"
+          cargo test --workspace --release --locked
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+
+      - name: Collect Rust licenses
+        working-directory: app
+        run: |
+          cargo about generate --locked --workspace \
+            --config installer/about.toml \
+            --output-file ../THIRD-PARTY-LICENSES.html \
+            installer/about.hbs
+
+      - name: Stage
+        run: |
+          set -euo pipefail
+          stage=stage/Clipper
+          rm -rf stage
+          mkdir -p "$stage/models/kws" "$stage/licenses"
+          cp app/target/release/clipper.exe app/target/release/clipper-recorder.exe "$stage/"
+          cp ffmpeg-dl/ffmpeg.exe "$stage/"
+          cp model/* "$stage/models/kws/"
+          cp app/installer/licenses/* "$stage/licenses/"
+          cp ffmpeg-dl/COPYING.GPLv2 ffmpeg-dl/COPYING.x264 ffmpeg-dl/BUILDINFO.txt "$stage/licenses/"
+          cp THIRD-PARTY-LICENSES.html "$stage/licenses/"
+          {
+            echo "ffmpeg.exe is FFmpeg built with x264 under the GNU GPL version 2 or later."
+            echo "Its exact source code is published in this release:"
+            echo "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${FFMPEG_TAG}"
+            echo "See BUILDINFO.txt for versions and the configure line."
+          } > "$stage/licenses/FFMPEG-SOURCE.txt"
+          ls -R "$stage"
+
+      - name: Zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path stage\Clipper -DestinationPath "dist\Clipper-$env:VERSION.zip" -CompressionLevel Optimal
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Inno's folder carries its major version, which the runner image may change.
+          function Find-Iscc {
+            Get-ChildItem "$env:ProgramFiles*\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue |
+              Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          }
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) { throw 'ISCC.exe not found' }
+          $stage = (Resolve-Path stage\Clipper).Path
+          $out = (Resolve-Path dist).Path
+          & $iscc "/DAppVersion=$env:VERSION" "/DStage=$stage" "/O$out" app\installer\clipper.iss
+          if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }
+
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -l
+          test -f "Clipper-$VERSION.zip" && test -f "Clipper-$VERSION-setup.exe"
+          sha256sum "Clipper-$VERSION.zip" "Clipper-$VERSION-setup.exe" > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    # Only for a pushed tag; a manual run stops after the build (dry run).
+    if: github.event_name == 'push'
+    needs: [version, ffmpeg, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+      FFMPEG_TAG: ${{ needs.ffmpeg.outputs.tag }}
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: dist
+      - name: Publish
+        run: |
+          set -euo pipefail
+          cd dist
+          # The previous app release, not an ffmpeg-* prerelease, is where the notes start.
+          prev=$(gh release list --exclude-drafts --limit 100 --json tagName \
+            | jq -r --arg t "$TAG" '[.[].tagName | select(test("^v[0-9]")) | select(. != $t)] | first // empty')
+          {
+            echo "Install with \`Clipper-$VERSION-setup.exe\` (no admin rights needed), or unzip \`Clipper-$VERSION.zip\` to run it without installing. Windows 11, x64."
+            echo
+            echo "SHA256SUMS lists the checksums. ffmpeg.exe is FFmpeg under the GPL; its source is in [$FFMPEG_TAG](https://github.com/$GH_REPO/releases/tag/$FFMPEG_TAG)."
+            echo
+          } > notes.md
+          flags=(--draft --verify-tag --title "Clipper $VERSION" --notes-file notes.md --generate-notes)
+          [ -n "$prev" ] && flags+=(--notes-start-tag "$prev")
+          [ "$PRERELEASE" = true ] && flags+=(--prerelease)
+          # Draft first, so a failed upload never leaves a public release without its files.
+          gh release create "$TAG" "${flags[@]}" \
+            "Clipper-$VERSION-setup.exe" "Clipper-$VERSION.zip" SHA256SUMS
+          if [ "$PRERELEASE" = true ]; then
+            gh release edit "$TAG" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$TAG" --draft=false --latest
+          fi

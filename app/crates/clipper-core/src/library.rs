@@ -329,8 +329,8 @@ fn migrate(root: &Path, meta_root: &Path, clip: &Clip, want: &str) -> bool {
     true
 }
 
-/// The JPEG embedded as the mp4's cover. Reads only the file's index, not the video.
-pub fn cover(video: &Path) -> Option<Vec<u8>> {
+/// The body of the file's `moov` atom, read without touching the media data.
+fn read_moov(video: &Path) -> Option<Vec<u8>> {
     let mut f = File::open(video).ok()?;
     let end = f.metadata().ok()?.len();
     let mut pos = 0;
@@ -354,15 +354,91 @@ pub fn cover(video: &Path) -> Option<Vec<u8>> {
             }
             let mut moov = vec![0; (size - head) as usize];
             f.read_exact(&mut moov).ok()?;
-            let meta = atom(atom(&moov, b"udta")?, b"meta")?;
-            // `meta` starts with 4 version bytes, `data` with 8 bytes of type and locale.
-            let covr = atom(atom(meta.get(4..)?, b"ilst")?, b"covr")?;
-            let jpg = atom(covr, b"data")?.get(8..)?;
-            return jpg.starts_with(&[0xff, 0xd8]).then(|| jpg.to_vec());
+            return Some(moov);
         }
         pos = pos.checked_add(size)?;
     }
     None
+}
+
+/// The JPEG embedded as the mp4's cover. Reads only the file's index, not the video.
+pub fn cover(video: &Path) -> Option<Vec<u8>> {
+    let moov = read_moov(video)?;
+    let meta = atom(atom(&moov, b"udta")?, b"meta")?;
+    // `meta` starts with 4 version bytes, `data` with 8 bytes of type and locale.
+    let covr = atom(atom(meta.get(4..)?, b"ilst")?, b"covr")?;
+    let jpg = atom(covr, b"data")?.get(8..)?;
+    jpg.starts_with(&[0xff, 0xd8]).then(|| jpg.to_vec())
+}
+
+/// What the file's index says about its length and tracks. A cover picture counts as a video
+/// track, as it does for FFmpeg.
+#[derive(Debug, PartialEq)]
+pub struct Mp4Info {
+    pub duration: f64,
+    pub video: usize,
+    pub audio: usize,
+}
+
+/// A quick look into an mp4, for checking that a file we made is whole. `None` if it cannot be
+/// read as one. Never panics on damaged input.
+pub fn probe(video: &Path) -> Option<Mp4Info> {
+    probe_moov(&read_moov(video)?)
+}
+
+fn probe_moov(moov: &[u8]) -> Option<Mp4Info> {
+    // `mvhd`: version and flags, then times (4 bytes each in v0, 8 in v1), timescale, duration.
+    let mvhd = atom(moov, b"mvhd")?;
+    let (scale, ticks) = match *mvhd.first()? {
+        0 => (
+            u32::from_be_bytes(mvhd.get(12..16)?.try_into().ok()?),
+            u64::from(u32::from_be_bytes(mvhd.get(16..20)?.try_into().ok()?)),
+        ),
+        1 => (
+            u32::from_be_bytes(mvhd.get(20..24)?.try_into().ok()?),
+            u64::from_be_bytes(mvhd.get(24..32)?.try_into().ok()?),
+        ),
+        _ => return None,
+    };
+    if scale == 0 {
+        return None;
+    }
+    let (mut video, mut audio) = (0, 0);
+    for trak in atoms(moov, b"trak") {
+        // `hdlr`: version and flags, 4 predefined bytes, then the handler type.
+        let kind = atom(trak, b"mdia")
+            .and_then(|m| atom(m, b"hdlr"))
+            .and_then(|h| h.get(8..12));
+        match kind {
+            Some(b"vide") => video += 1,
+            Some(b"soun") => audio += 1,
+            _ => {}
+        }
+    }
+    Some(Mp4Info {
+        duration: ticks as f64 / f64::from(scale),
+        video,
+        audio,
+    })
+}
+
+/// Bodies of every child atom called `name`. Stops at the first malformed size.
+fn atoms<'a>(mut b: &'a [u8], name: &'a [u8; 4]) -> impl Iterator<Item = &'a [u8]> {
+    std::iter::from_fn(move || {
+        while b.len() >= 8 {
+            let size = u32::from_be_bytes(b[..4].try_into().ok()?) as usize;
+            if size < 8 || size > b.len() {
+                b = &[];
+                return None;
+            }
+            let (this, rest) = b.split_at(size);
+            b = rest;
+            if &this[4..8] == name {
+                return Some(&this[8..]);
+            }
+        }
+        None
+    })
 }
 
 /// Body of the first child atom called `name`.
@@ -519,12 +595,6 @@ mod tests {
 
     #[test]
     fn cover_survives_junk() {
-        fn bx(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
-            let mut v = (body.len() as u32 + 8).to_be_bytes().to_vec();
-            v.extend_from_slice(name);
-            v.extend_from_slice(body);
-            v
-        }
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("x.mp4");
         let jpg = [0xff, 0xd8, 1, 2];
@@ -541,6 +611,134 @@ mod tests {
         fs::write(&p, [0; 64]).unwrap();
         assert_eq!(cover(&p), None);
         assert_eq!(cover(&d.path().join("none")), None);
+    }
+
+    fn bx(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut v = (body.len() as u32 + 8).to_be_bytes().to_vec();
+        v.extend_from_slice(name);
+        v.extend_from_slice(body);
+        v
+    }
+
+    fn mvhd(version: u8, scale: u32, ticks: u64) -> Vec<u8> {
+        let mut b = vec![version, 0, 0, 0];
+        if version == 0 {
+            b.extend_from_slice(&[0; 8]);
+            b.extend_from_slice(&scale.to_be_bytes());
+            b.extend_from_slice(&(ticks as u32).to_be_bytes());
+        } else {
+            b.extend_from_slice(&[0; 16]);
+            b.extend_from_slice(&scale.to_be_bytes());
+            b.extend_from_slice(&ticks.to_be_bytes());
+        }
+        b.extend_from_slice(&[0; 80]);
+        bx(b"mvhd", &b)
+    }
+
+    fn trak(kind: &[u8; 4]) -> Vec<u8> {
+        let mut hdlr = vec![0; 8];
+        hdlr.extend_from_slice(kind);
+        hdlr.extend_from_slice(&[0; 13]);
+        bx(
+            b"trak",
+            &[bx(b"tkhd", &[0; 84]), bx(b"mdia", &bx(b"hdlr", &hdlr))].concat(),
+        )
+    }
+
+    fn mp4_with(moov_body: &[u8]) -> Vec<u8> {
+        [
+            bx(b"ftyp", b"isom"),
+            bx(b"mdat", &[1; 40]),
+            bx(b"moov", moov_body),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn probe_reads_duration_and_track_kinds() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x.mp4");
+        // The moov after the media data, as a file without faststart has it.
+        let v0 = [
+            mvhd(0, 1000, 6500),
+            trak(b"vide"),
+            trak(b"soun"),
+            trak(b"soun"),
+            trak(b"vide"),
+            trak(b"text"),
+        ]
+        .concat();
+        fs::write(&p, mp4_with(&v0)).unwrap();
+        let got = probe(&p).unwrap();
+        assert_eq!((got.video, got.audio), (2, 2));
+        assert!((got.duration - 6.5).abs() < 1e-9);
+        // Version 1 carries 64-bit times: longer than u32 ticks can hold.
+        let big = 5_000_000_000u64;
+        fs::write(
+            &p,
+            mp4_with(&[mvhd(1, 48_000, big), trak(b"vide")].concat()),
+        )
+        .unwrap();
+        let got = probe(&p).unwrap();
+        assert!((got.duration - big as f64 / 48_000.0).abs() < 1e-6);
+        assert_eq!((got.video, got.audio), (1, 0));
+        // No tracks is still a readable file; callers decide what that means.
+        fs::write(&p, mp4_with(&mvhd(0, 600, 0))).unwrap();
+        assert_eq!(
+            probe(&p),
+            Some(Mp4Info {
+                duration: 0.0,
+                video: 0,
+                audio: 0
+            })
+        );
+    }
+
+    #[test]
+    fn probe_survives_junk() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x.mp4");
+        let good = mp4_with(&[mvhd(0, 1000, 6500), trak(b"vide"), trak(b"soun")].concat());
+        // Every truncation, and every single byte flipped to extremes: never a panic.
+        for n in 0..good.len() {
+            fs::write(&p, &good[..n]).unwrap();
+            let _ = probe(&p);
+        }
+        for i in 0..good.len() {
+            for v in [0u8, 0xff, 0x80, 1] {
+                let mut bad = good.clone();
+                bad[i] = v;
+                fs::write(&p, &bad).unwrap();
+                let _ = probe(&p);
+            }
+        }
+        // Unusable inputs say None rather than a made-up length.
+        for bad in [
+            mp4_with(&[mvhd(0, 0, 100), trak(b"vide")].concat()),
+            mp4_with(&[mvhd(2, 1000, 100)].concat()),
+            mp4_with(&trak(b"vide")),
+            mp4_with(&mvhd(0, 1000, 100)[..20]),
+            vec![0; 64],
+            vec![],
+        ] {
+            fs::write(&p, &bad).unwrap();
+            assert_eq!(probe(&p), None, "{bad:?}");
+        }
+        assert_eq!(probe(&d.path().join("none")), None);
+        // A claimed size past the end, and a size smaller than a header.
+        let mut huge = bx(b"moov", &mvhd(0, 1000, 5));
+        huge[..4].copy_from_slice(&u32::MAX.to_be_bytes());
+        fs::write(&p, &huge).unwrap();
+        assert_eq!(probe(&p), None);
+        let mut tiny = bx(b"moov", &mvhd(0, 1000, 5));
+        tiny[..4].copy_from_slice(&3u32.to_be_bytes());
+        fs::write(&p, &tiny).unwrap();
+        assert_eq!(probe(&p), None);
+        // A track whose own size lies is skipped, not trusted.
+        let mut liar = trak(b"vide");
+        liar[..4].copy_from_slice(&u32::MAX.to_be_bytes());
+        fs::write(&p, mp4_with(&[mvhd(0, 1000, 5), liar].concat())).unwrap();
+        assert_eq!(probe(&p).map(|i| i.video), Some(0));
     }
 
     fn fake(id: &str, created: u64, score: f32, review: Review, bytes: u64) -> Clip {

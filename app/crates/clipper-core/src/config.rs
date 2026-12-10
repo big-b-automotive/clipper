@@ -16,6 +16,8 @@ pub struct Config {
     pub developer_mode: bool,
     /// Save new clips as kept, without a review. Gives the learner no signal.
     pub auto_keep: bool,
+    /// The window asks GitHub about once a day whether a newer version exists.
+    pub check_updates: bool,
     pub save_hotkey: Hotkey,
     pub mark_hotkey: Hotkey,
     pub phrases: Vec<Phrase>,
@@ -59,6 +61,7 @@ impl Default for Config {
             expire_days: 7,
             developer_mode: false,
             auto_keep: false,
+            check_updates: true,
             // Alt+F9/F10 and Alt+Shift+F10 belong to NVIDIA's recorder.
             save_hotkey: Hotkey {
                 ctrl: true,

@@ -1,11 +1,12 @@
 import { api } from './api.js';
-import { store, subscribe, startPolling, refreshClips, refreshConfig, visibleClips, clearFilters } from './store.js';
+import { store, subscribe, startPolling, refreshClips, refreshConfig, refreshUpdate, visibleClips, clearFilters } from './store.js';
 import { initToasts, toast } from './toast.js';
 import { createLibrary } from './library.js';
 import { createPlayer } from './player.js';
 import { createSettings } from './settings.js';
 import { createHelp } from './help.js';
 import { createAddGame } from './addgame.js';
+import { createUpdater } from './updater.js';
 import { createWindowButtons } from './titlebar.js';
 import { h, icon, clear, append, bytes, gameIcon } from './util.js';
 
@@ -18,13 +19,14 @@ const nav = h('nav', { class: 'nav', 'aria-label': 'Main' },
   navBtn('library', 'Library', 'grid'), navBtn('settings', 'Settings', 'sliders'));
 const statusEl = h('div', { class: 'status' });
 const storageEl = h('div', { class: 'storage', 'data-tauri-drag-region': true });
+const updater = createUpdater();
 // Tauri only drags from the exact element that carries the attribute; the rest of the bar's
 // passive parts let the pointer through to it (see app.css).
 const topbar = h('header', { class: 'topbar', 'data-tauri-drag-region': true },
   h('div', { class: 'brand' }, h('img', { src: 'img/logo.svg', alt: '', width: 24, height: 24, draggable: false }), h('span', { text: 'Clipper' })),
   nav,
   h('div', { class: 'spacer' }),
-  storageEl, statusEl, createWindowButtons());
+  storageEl, updater.button, statusEl, createWindowButtons());
 const main = h('main', { class: 'main' });
 app.append(topbar, main);
 initToasts(app);
@@ -33,11 +35,11 @@ const help = createHelp();
 app.append(help.el);
 
 const addGame = createAddGame({ onChange: () => { if (view === 'settings') settings.show(); } });
-app.append(addGame.menu);
+app.append(addGame.menu, updater.menu);
 
 const library = createLibrary({ openClip, goSettings: () => go('settings') });
 const player = createPlayer({ exit: () => go('library'), showHelp: () => help.open() });
-const settings = createSettings();
+const settings = createSettings({ updater });
 player.el.hidden = true;
 settings.el.hidden = true;
 main.append(library.el, player.el, settings.el);
@@ -119,6 +121,7 @@ document.addEventListener('contextmenu', (e) => {
 // ---- keyboard
 window.addEventListener('keydown', (e) => {
   if (addGame.isOpen()) { addGame.onKey(e); return; }
+  if (updater.isOpen() && e.key === 'Escape') { updater.onKey(e); return; }
   if (settings.capturing()) { settings.onKey(e); return; }
   if (help.isOpen()) {
     if (e.key === 'Escape' || e.key === '?') { e.preventDefault(); help.close(); }
@@ -170,6 +173,8 @@ async function review(gameId) {
 async function boot() {
   go('library');
   refreshConfig().catch(() => {});
+  // Straight from the cache, so a version found earlier shows on every fresh open.
+  refreshUpdate().then(() => updater.draw());
   startPolling(() => view !== 'settings');
   await refreshClips();
   library.render();

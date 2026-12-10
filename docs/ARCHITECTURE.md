@@ -1,8 +1,29 @@
 # Architecture
 
+## Repository
+    app/                 Rust workspace (Cargo.toml, rust-toolchain.toml, crates/)
+      ffmpeg/            build.sh + versions.sh: the minimal static ffmpeg.exe we ship
+      installer/         clipper.iss (Inno Setup), license texts, cargo-about config, model checksums
+      models/            local voice model for development (not in git)
+    docs/                these documents
+    design/              logo source and icon script
+    website/             planned: the public site, deployed on its own
+    .github/workflows/   ci.yml (app/** only), ffmpeg.yml (cached FFmpeg build), release.yml (tags vX.Y.Z)
+
+The app and the website share nothing and are checked and released separately. Nothing outside `app/` triggers a Rust build.
+
+## Install layout
+One folder, per user (`%LOCALAPPDATA%\Programs\Clipper` when installed; anywhere for the zip):
+
+    clipper.exe  clipper-recorder.exe  ffmpeg.exe  unins000.exe (installer only)
+    models\kws\    keyword model
+    licenses\      FFmpeg/x264 GPL texts and source link, sherpa-onnx, model, Rust crates
+
+`unins000.exe` beside `clipper.exe` means installed; without it the app is the portable zip. The installer's shortcuts start `clipper.exe`, which starts the recorder if needed. Autostart is the `Clipper` value under `HKCU\...\Run`, pointing at `clipper-recorder.exe` only. `clipper-recorder.exe --quit` asks a running recorder to quit and waits up to 30 s; setup uses it before replacing files.
+
 ## Processes
 **clipper-recorder** (always on) captures, detects, saves, and owns the tray icon, hotkeys and toast. It links no UI framework.
-**clipper-app** (on demand) is the Tauri window. It is single-instance, opens only while the recorder runs (it watches the recorder's mutex), and quits when closed or when the recorder exits. `clipper-app --review <game-id>` opens on that game's unreviewed clips.
+**clipper-app** (on demand) is the Tauri window. Its program is `clipper.exe`. It is single-instance, starts the recorder if none is running, and quits when closed or when the recorder exits (it watches the recorder's mutex). `clipper --review <game-id>` opens on that game's unreviewed clips.
 
 They share only files. Writers use temp file + rename. Readers poll modification times (1 s) and tolerate missing or malformed files.
 
@@ -25,7 +46,8 @@ Root is `CLIPPER_HOME` if set (both trees under it), otherwise as below.
 | `%APPDATA%\Clipper\learned.json` | app | per-game weights |
 | `%APPDATA%\Clipper\status.json` | recorder | `Status`, every 2 s |
 | `%APPDATA%\Clipper\devlogs\*.jsonl` | recorder | developer logs |
-| `%APPDATA%\Clipper\models\kws\` | user | keyword model |
+| `%APPDATA%\Clipper\models\kws\` | user | keyword model, used instead of the bundled `models\kws` |
+| `%APPDATA%\Clipper\update.json` | app | last update check |
 | `%USERPROFILE%\Videos\Clipper\<game_id>\<id>.mp4` | recorder | clip; the app replaces it when trimming |
 | `%APPDATA%\Clipper\clips\<game_id>\<id>.json` | recorder creates, app updates | `ClipMeta` |
 | `%APPDATA%\Clipper\pending\<id>.jpg` | recorder | preview of a clip still being saved |
@@ -55,6 +77,9 @@ All timestamps are `i64` microseconds from `clipper_core::clock::now_us()`, shar
 
 ## Contracts
 The public signatures in each crate's `lib.rs` are the contract between modules. Change them only together with every caller.
+
+## FFmpeg
+We ship our own `ffmpeg.exe`: static, GPL, only the codecs, filters and formats our argument lists use (list in `app/ffmpeg/build.sh`, one comment per entry says who needs it). It has no ffprobe. A new FFmpeg option in the code means a new entry there, or the feature fails at run time. The build is cached as a GitHub prerelease, see [Development](DEVELOPMENT.md#releasing).
 
 ## Logo
 

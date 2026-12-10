@@ -29,8 +29,11 @@ Breaking the Lightweight budget is a bug.
 4. **Mic**
 5. **Other** (music, browsers; never in the mix, never used for detection)
 
+## Privacy
+Everything stays on the PC: no account, upload or telemetry. The only network use is the optional check for a new version, which asks GitHub for the latest release and sends nothing about you or your clips.
+
 ## Not doing
 Injected overlays, uploading, accounts, montage editing, HDR, VR, per-game detection packs.
 
 ## Later
-AMD and Intel verification, installer and bundled FFmpeg, transcribing saved clips for search.
+AMD and Intel verification, code-signing the installer, transcribing saved clips for search.

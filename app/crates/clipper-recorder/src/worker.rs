@@ -188,7 +188,7 @@ fn start_audio(pid: u32, cfg: &Config) -> anyhow::Result<AudioRecorder> {
         record_chat: cfg.record_chat,
         chat_apps: cfg.chat_apps.clone(),
         phrases: cfg.phrases.clone(),
-        kws_dir: paths::kws_dir(),
+        kws_dir: paths::kws_model_dir(),
         spill_dir: paths::spill_dir(),
     })
 }
@@ -526,6 +526,11 @@ impl Session {
 
 /// Finds ffmpeg next to us first (a bundled copy), then on PATH.
 pub fn find_ffmpeg() -> Option<PathBuf> {
+    // Tests pick the ffmpeg under test; never in a real build.
+    #[cfg(test)]
+    if let Some(p) = std::env::var_os("CLIPPER_TEST_FFMPEG").map(PathBuf::from) {
+        return Some(p);
+    }
     let own = winutil::own_dir().map(|d| d.join("ffmpeg.exe"));
     if let Some(p) = own
         && p.is_file()
@@ -1147,6 +1152,8 @@ impl Worker {
     }
 
     fn shutdown(&mut self) {
+        // Tells a starting window not to trust this recorder while it saves what is pending.
+        crate::quit::mark_quitting();
         // Pending moments are saved on the way out; dropping Ctx then waits for the saver.
         for s in &mut self.sessions {
             s.pause(&mut self.ctx);

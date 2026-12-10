@@ -31,7 +31,7 @@ use windows::{
 
 /// Shell surfaces, and hosts shared by many apps, where the name would match far too much.
 const HIDDEN: &[&str] = &[
-    "clipper-app.exe",
+    "clipper.exe",
     "clipper-recorder.exe",
     "explorer.exe",
     "applicationframehost.exe",

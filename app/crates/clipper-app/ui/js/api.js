@@ -24,6 +24,12 @@ export const api = {
     args: { game_id: c.game_id, id: c.id, start: o.start, end: o.end, muted: o.muted, mode: o.mode },
   }),
   cancelExport: (job) => call('cancel_export', { job }),
+  getAutostart: () => call('get_autostart'),
+  setAutostart: (on) => call('set_autostart', { on }),
+  updateInfo: () => call('update_info'),
+  checkUpdate: () => call('check_update'),
+  openRelease: (version) => call('open_release', { version }),
+  installUpdate: (version) => call('install_update', { version }),
   window: () => T().window.getCurrentWindow(),
   on: (event, fn) => T().event.listen(event, (e) => fn(e.payload)),
 };

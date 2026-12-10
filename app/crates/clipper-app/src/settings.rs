@@ -3,23 +3,6 @@
 
 use clipper_core::config::{Config, Hotkey};
 
-/// Matches what the recorder needs to load a model: three ONNX parts and a token list, not nested.
-pub fn kws_installed(dir: &std::path::Path) -> bool {
-    let names: Vec<String> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().to_lowercase())
-        .collect();
-    let part = |kind: &str| {
-        names
-            .iter()
-            .any(|n| n.starts_with(kind) && n.ends_with(".onnx"))
-    };
-    names.iter().any(|n| n == "tokens.txt")
-        && ["encoder", "decoder", "joiner"].into_iter().all(part)
-}
-
 const MAX_LIST: usize = 64;
 const MAX_TEXT: usize = 80;
 
@@ -87,20 +70,6 @@ pub fn sanitize(mut c: Config, previous: &Config) -> Config {
 mod tests {
     use super::*;
     use clipper_core::{config::Phrase, types::PhraseRole};
-
-    #[test]
-    fn kws_needs_onnx_and_tokens() {
-        let d = tempfile::tempdir().unwrap();
-        assert!(!kws_installed(d.path()));
-        std::fs::write(d.path().join("readme.txt"), b"x").unwrap();
-        for f in ["encoder.onnx", "decoder.onnx", "joiner.onnx"] {
-            std::fs::write(d.path().join(f), b"x").unwrap();
-        }
-        assert!(!kws_installed(d.path()));
-        std::fs::write(d.path().join("tokens.txt"), b"x").unwrap();
-        assert!(kws_installed(d.path()));
-        assert!(!kws_installed(&d.path().join("missing")));
-    }
 
     #[test]
     fn clamps_and_cleans() {

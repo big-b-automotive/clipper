@@ -62,45 +62,27 @@ pub fn current() -> StatusDto {
 
 /// Is the recorder process there? Unlike `live`, this notices at once when it exits or crashes.
 pub fn is_running() -> bool {
-    mutex_exists(&paths::recorder_mutex())
+    clipper_win::instance::mutex_exists(&paths::recorder_mutex())
 }
 
-fn mutex_exists(name: &str) -> bool {
-    use windows::{
-        Win32::{
-            Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND},
-            System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE},
-        },
-        core::HSTRING,
-    };
-    // SAFETY: the handle is closed right away; keeping it would keep the mutex alive.
-    unsafe {
-        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &HSTRING::from(name)) {
-            Ok(h) => {
-                let _ = CloseHandle(h);
-                true
-            }
-            // Any other error, such as access denied by an elevated recorder, means it exists.
-            Err(e) => e.code() != ERROR_FILE_NOT_FOUND.to_hresult(),
-        }
-    }
+/// The recorder has been told to quit and is finishing its saves.
+pub fn is_quitting() -> bool {
+    clipper_win::instance::event_exists(&paths::recorder_quitting_event())
 }
 
 /// Tells the user why the window does not open.
-pub fn explain_not_running() {
+pub fn show_error(reason: &str) {
     use windows::{
-        Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW},
-        core::w,
+        Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
+        core::{HSTRING, w},
     };
-    // SAFETY: static strings and no owner window.
+    // SAFETY: plain strings and no owner window.
     unsafe {
         MessageBoxW(
             None,
-            w!(
-                "Clipper isn't running. Start clipper-recorder first, then open this window from its tray icon."
-            ),
+            &HSTRING::from(format!("Clipper could not start.\n\n{reason}")),
             w!("Clipper"),
-            MB_OK | MB_ICONINFORMATION,
+            MB_OK | MB_ICONERROR,
         );
     }
 }
@@ -108,21 +90,6 @@ pub fn explain_not_running() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn mutex_lives_only_as_long_as_its_owner() {
-        use windows::{
-            Win32::{Foundation::CloseHandle, System::Threading::CreateMutexW},
-            core::HSTRING,
-        };
-        let name = format!("Local\\ClipperTest-{}", std::process::id());
-        assert!(!mutex_exists(&name));
-        // SAFETY: our own handle.
-        let h = unsafe { CreateMutexW(None, false, &HSTRING::from(name.as_str())) }.unwrap();
-        assert!(mutex_exists(&name));
-        unsafe { CloseHandle(h) }.unwrap();
-        assert!(!mutex_exists(&name));
-    }
 
     #[test]
     fn fresh_stale_and_missing() {

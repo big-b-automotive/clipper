@@ -14,13 +14,7 @@ use std::{cell::RefCell, os::windows::process::CommandExt, process::Command, syn
 use windows::{
     Win32::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM},
-        System::{
-            LibraryLoader::GetModuleHandleW,
-            Registry::{
-                HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ, RegCloseKey, RegDeleteValueW,
-                RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-            },
-        },
+        System::LibraryLoader::GetModuleHandleW,
         UI::{
             Input::KeyboardAndMouse::{
                 HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey,
@@ -52,8 +46,6 @@ const CMD_OPEN: usize = 1;
 const CMD_PAUSE: usize = 2;
 const CMD_AUTOSTART: usize = 3;
 const CMD_QUIT: usize = 4;
-const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_VALUE: PCWSTR = w!("Clipper");
 
 struct Ui {
     shared: Arc<Shared>,
@@ -65,10 +57,6 @@ struct Ui {
 
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// Resource ids given in `build.rs`.
@@ -177,41 +165,6 @@ fn register_hotkeys(ui: &Ui) {
     *ui.shared.hotkey_problem.lock() = (!problems.is_empty()).then(|| problems.join("; "));
 }
 
-fn autostart_enabled() -> bool {
-    // SAFETY: opens and closes a registry key; no buffers are written.
-    unsafe {
-        let mut key = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, KEY_READ, &mut key).is_err() {
-            return false;
-        }
-        let r = RegQueryValueExW(key, RUN_VALUE, None, None, None, None);
-        let _ = RegCloseKey(key);
-        r.is_ok()
-    }
-}
-
-fn set_autostart(on: bool) -> anyhow::Result<()> {
-    // SAFETY: the value buffer outlives the call.
-    unsafe {
-        let mut key = HKEY::default();
-        RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, KEY_WRITE, &mut key)
-            .ok()
-            .context("open Run key")?;
-        let r = if on {
-            let exe = std::env::current_exe().context("own path")?;
-            let value = wide(&format!("\"{}\"", exe.display()));
-            let bytes = std::slice::from_raw_parts(value.as_ptr().cast::<u8>(), value.len() * 2);
-            RegSetValueExW(key, RUN_VALUE, None, REG_SZ, Some(bytes)).ok()
-        } else {
-            let r = RegDeleteValueW(key, RUN_VALUE);
-            // Already absent is the state we wanted.
-            if r.0 == 2 { Ok(()) } else { r.ok() }
-        };
-        let _ = RegCloseKey(key);
-        r.context("update Run key")
-    }
-}
-
 pub fn open_app() {
     let Some(exe) = winutil::own_dir().map(|d| d.join("clipper.exe")) else {
         return;
@@ -242,7 +195,7 @@ fn show_menu(shared: &Shared, hwnd: HWND) {
                 w!("Pause recording")
             },
         );
-        let flags = if autostart_enabled() {
+        let flags = if clipper_win::autostart::enabled() {
             MF_STRING | MF_CHECKED
         } else {
             MF_STRING
@@ -273,7 +226,7 @@ fn show_menu(shared: &Shared, hwnd: HWND) {
             let _ = shared.tx.send(Event::TogglePause);
         }
         CMD_AUTOSTART => {
-            if let Err(e) = set_autostart(!autostart_enabled()) {
+            if let Err(e) = clipper_win::autostart::set(!clipper_win::autostart::enabled()) {
                 tracing::warn!("autostart toggle failed: {e:#}");
             }
         }

@@ -1,0 +1,97 @@
+# Builds the minimal ffmpeg.exe once per (FFmpeg version, contents of app/ffmpeg) and keeps it as a
+# prerelease named ffmpeg-<version>-<hash>. App releases only download it. If that release already
+# exists this does nothing, so FFmpeg is not rebuilt for every app release.
+name: ffmpeg
+
+on:
+  workflow_call:
+    outputs:
+      tag:
+        description: Tag of the release that holds ffmpeg.exe
+        value: ${{ jobs.plan.outputs.tag }}
+  workflow_dispatch:
+
+permissions: {}
+
+# Two runs for the same key would race to create the same release.
+concurrency:
+  group: ffmpeg-build
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.key.outputs.tag }}
+      exists: ${{ steps.key.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: key
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          . app/ffmpeg/versions.sh
+          # Tracked files only, so a local work/ or dist/ never changes the key.
+          hash=$(git ls-files -z app/ffmpeg | xargs -0 sha256sum | sha256sum | cut -c1-8)
+          tag="ffmpeg-${FFMPEG_VERSION}-${hash}"
+          if out=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json tagName 2>&1); then
+            exists=true
+          elif grep -qi 'not found' <<<"$out"; then
+            exists=false
+          else
+            echo "$out" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "exists=$exists" >> "$GITHUB_OUTPUT"
+          echo "FFmpeg release $tag (already built: $exists)" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.exists == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential git nasm pkg-config gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+      - name: Build
+        run: app/ffmpeg/build.sh
+      - name: Publish prerelease
+        run: |
+          set -euo pipefail
+          . app/ffmpeg/versions.sh
+          cd app/ffmpeg/dist
+          {
+            echo "Minimal FFmpeg ${FFMPEG_VERSION} for Clipper, built for Windows x64 (static, GPL v2 or later, with x264 and NVENC)."
+            echo
+            echo "This is not an app release. Clipper's installer and zip include ffmpeg.exe from here."
+            echo
+            echo "- ffmpeg.exe and ffmpeg.exe.sha256"
+            echo "- The exact source of FFmpeg, x264 and nv-codec-headers (*-src.tar.gz)"
+            echo "- COPYING.GPLv2, COPYING.x264 and BUILDINFO.txt (versions and configure line)"
+            echo
+            echo "Built from commit ${GITHUB_SHA} by app/ffmpeg/build.sh."
+          } > "$RUNNER_TEMP/notes.md"
+          # Draft first: a half-uploaded release must never look like a finished one.
+          gh release create "$TAG" --draft --prerelease --latest=false \
+            --target "$GITHUB_SHA" --title "FFmpeg ${FFMPEG_VERSION} (${TAG})" \
+            --notes-file "$RUNNER_TEMP/notes.md" ./*
+          gh release edit "$TAG" --draft=false --prerelease --latest=false
+          echo "Published $TAG" >> "$GITHUB_STEP_SUMMARY"

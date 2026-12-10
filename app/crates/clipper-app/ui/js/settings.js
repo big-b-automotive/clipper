@@ -1,16 +1,21 @@
 import { createSelect } from './select.js';
 import { api } from './api.js';
-import { store, refreshConfig } from './store.js';
+import { store, refreshConfig, refreshUpdate } from './store.js';
 import { toast } from './toast.js';
 import { h, icon, clear, vkFromCode, hotkeyLabel, appIcon } from './util.js';
 
 const ROLES = { heads_up: 'Heads-up', clip_it: 'Clip it' };
 
-export function createSettings() {
+export function createSettings({ updater }) {
   const el = h('section', { class: 'settings', 'aria-label': 'Settings' });
   let capture = null; // { which, button }
   let saveTimer = null;
   let saveSeq = 0;
+  // From the registry, not the config: another copy or the tray menu may have changed it.
+  let autostart = false;
+  // Result of the last "Check now" in this visit: { text, error } or null while checking.
+  let checked = { text: '', error: false };
+  let checking = false;
 
   const cfg = () => store.config;
 
@@ -42,6 +47,53 @@ export function createSettings() {
     const i = h('input', { type: 'checkbox', class: 'switch', id, checked: !!cfg()[key], 'aria-describedby': `${id}-d` });
     i.addEventListener('change', () => { cfg()[key] = i.checked; save(); onChange?.(); });
     return i;
+  }
+
+  function autostartSwitch(id) {
+    const i = h('input', { type: 'checkbox', class: 'switch', id, checked: autostart, 'aria-describedby': `${id}-d` });
+    i.addEventListener('change', async () => {
+      const want = i.checked;
+      i.disabled = true;
+      try {
+        autostart = await api.setAutostart(want);
+      } catch (e) {
+        autostart = !want;
+        toast(`Couldn't change start with Windows: ${e}`, { kind: 'error', ms: 6000 });
+      }
+      i.checked = autostart;
+      i.disabled = false;
+    });
+    return i;
+  }
+
+  function versionRow() {
+    const u = store.update;
+    const status = h('span', { id: 'checknow-d', role: 'status', 'aria-live': 'polite', text: checking ? 'Checking…' : checked.text });
+    status.classList.toggle('bad', !checking && checked.error);
+    const btn = h('button', { class: 'btn', type: 'button', id: 'checknow', disabled: checking, 'aria-describedby': 'checknow-d', onclick: checkNow }, checking ? 'Checking…' : 'Check now');
+    return h('div', { class: 'row' },
+      h('div', { class: 'row-text' },
+        h('span', { class: 'row-label', text: `Clipper ${u?.current ?? ''}` }),
+        h('div', { class: 'row-desc' }, status)),
+      h('div', { class: 'row-ctl' }, btn));
+  }
+
+  async function checkNow() {
+    if (checking) return;
+    checking = true;
+    render();
+    try {
+      store.update = await api.checkUpdate();
+      checked = store.update.latest
+        ? { text: `Clipper ${store.update.latest} is out.`, error: false }
+        : { text: "You're up to date.", error: false };
+      updater.show();
+    } catch (e) {
+      checked = { text: `Couldn't check: ${e}`, error: true };
+    }
+    checking = false;
+    render();
+    document.getElementById('checknow')?.focus();
   }
 
   function numberInput(id, key, { min, max, step, unit }) {
@@ -207,6 +259,11 @@ export function createSettings() {
         h('h1', { text: 'Settings' }),
         h('p', { class: 'saved-note', text: 'Changes save as you make them.' }),
 
+        section('General', null,
+          row('Start with Windows', 'Clipper starts quietly in the tray when you sign in.', autostartSwitch('autostart'), 'autostart'),
+          row('Check for updates', 'Asks GitHub about once a day whether there is a new version.', sw('updates', 'check_updates', () => setTimeout(async () => { await refreshUpdate(); updater.draw(); }, 450)), 'updates'),
+          versionRow()),
+
         section('Moments', null,
           h('div', { class: 'row wide' }, slider()),
           row('Save moments automatically', 'Turn off to clip only with the hotkey.', sw('auto', 'auto_clip'), 'auto')),
@@ -255,6 +312,8 @@ export function createSettings() {
     el,
     async show() {
       try { await refreshConfig(); } catch (e) { toast(`Couldn't load settings: ${e}`, { kind: 'error' }); }
+      autostart = await api.getAutostart().catch(() => false);
+      await refreshUpdate();
       render();
     },
     onKey: onKeyCapture,

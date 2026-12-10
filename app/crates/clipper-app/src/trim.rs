@@ -10,11 +10,10 @@ use crate::{
     export::{self, Encoder, Job, RunError, Trim, fmt_secs, run_ffmpeg},
 };
 use anyhow::{Context, Result, bail};
-use clipper_core::library::{self, Clip};
+use clipper_core::library::{self, Clip, Mp4Info};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -78,6 +77,10 @@ impl Trims {
 
     pub fn is_busy(&self, key: &ClipKey) -> bool {
         self.busy.contains(key)
+    }
+
+    pub fn any_busy(&self) -> bool {
+        !self.busy.is_empty()
     }
 
     pub fn end(&mut self, key: &ClipKey) {
@@ -205,63 +208,8 @@ pub fn trim_args(
     a
 }
 
-/// What ffprobe says about a file.
-#[derive(Debug, PartialEq)]
-pub struct Probed {
-    pub duration: f64,
-    pub video: usize,
-    pub audio: usize,
-}
-
-fn ffprobe_path(ffmpeg: &Path) -> PathBuf {
-    let sibling = ffmpeg.with_file_name("ffprobe.exe");
-    if sibling.is_file() {
-        sibling
-    } else {
-        PathBuf::from("ffprobe")
-    }
-}
-
-pub fn parse_probe(json: &[u8]) -> Option<Probed> {
-    let v: serde_json::Value = serde_json::from_slice(json).ok()?;
-    let count = |t: &str| {
-        v["streams"]
-            .as_array()
-            .map_or(0, |a| a.iter().filter(|s| s["codec_type"] == t).count())
-    };
-    Some(Probed {
-        duration: v["format"]["duration"].as_str()?.parse().ok()?,
-        video: count("video"),
-        audio: count("audio"),
-    })
-}
-
-/// `None` when ffprobe is missing or cannot read the file.
-pub fn probe(ffmpeg: &Path, file: &Path) -> Option<Probed> {
-    use std::os::windows::process::CommandExt;
-    let out = Command::new(ffprobe_path(ffmpeg))
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "stream=codec_type:format=duration",
-            "-of",
-            "json",
-        ])
-        .arg(file)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(0x0800_0000)
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| parse_probe(&out.stdout))
-        .flatten()
-}
-
 /// Is `got` believable for a trim of `want` seconds that kept `before`'s tracks?
-pub fn plausible(got: &Probed, want: f64, before: Option<&Probed>) -> Result<()> {
+pub fn plausible(got: &Mp4Info, want: f64, before: Option<&Mp4Info>) -> Result<()> {
     if got.video == 0 {
         bail!("the trimmed file has no video");
     }
@@ -285,7 +233,7 @@ pub fn encode(job: &Job, ffmpeg: &Path, clip: &Clip, trim: Trim) -> Result<f64, 
     let fail = |e: anyhow::Error| RunError::Failed(format!("{e:#}"));
     let (video, part) = (clip.video(), part_path(clip));
     let _ = std::fs::remove_file(&part);
-    let before = probe(ffmpeg, &video);
+    let before = library::probe(&video);
     // The cover goes through a temp file next to the other scratch files.
     let scratch = clipper_core::paths::spill_dir().join(format!("trim-{}", clip.meta.id));
     let cover = library::cover(&video).and_then(|jpg| {
@@ -311,14 +259,11 @@ pub fn encode(job: &Job, ffmpeg: &Path, clip: &Clip, trim: Trim) -> Result<f64, 
     if cover.is_some() && library::cover(&part).is_none() {
         return Err(fail(anyhow::anyhow!("the cover picture was lost")));
     }
-    match probe(ffmpeg, &part) {
-        Some(got) => {
-            plausible(&got, trim.len(), before.as_ref()).map_err(fail)?;
-            Ok(got.duration)
-        }
-        // Without ffprobe the file is only known to be non-empty.
-        None => Ok(trim.len()),
-    }
+    // Read in-process: the file must be whole before it replaces the original.
+    let got = library::probe(&part)
+        .ok_or_else(|| fail(anyhow::anyhow!("the trimmed file cannot be read")))?;
+    plausible(&got, trim.len(), before.as_ref()).map_err(fail)?;
+    Ok(got.duration)
 }
 
 /// Rename that waits for a reader to let go. Gives up at once on anything but a sharing error.
@@ -436,7 +381,10 @@ mod tests {
     use super::*;
     use crate::clips::test_util::*;
     use clipper_core::library::Review;
-    use std::fs;
+    use std::{
+        fs,
+        process::{Command, Stdio},
+    };
 
     fn has(a: &[String], pair: [&str; 2]) -> bool {
         a.windows(2).any(|w| w[0] == pair[0] && w[1] == pair[1])
@@ -496,36 +444,21 @@ mod tests {
     }
 
     #[test]
-    fn probe_json_and_plausibility() {
-        let j = br#"{"streams":[{"codec_type":"video"},{"codec_type":"audio"},{"codec_type":"audio"}],"format":{"duration":"7.5"}}"#;
-        let p = parse_probe(j).unwrap();
-        assert_eq!(
-            p,
-            Probed {
-                duration: 7.5,
-                video: 1,
-                audio: 2
-            }
-        );
-        assert!(parse_probe(b"junk").is_none());
-        let before = Probed {
-            duration: 30.0,
-            video: 2,
-            audio: 2,
+    fn plausibility_of_a_trimmed_file() {
+        let info = |video, audio, duration| Mp4Info {
+            duration,
+            video,
+            audio,
         };
-        assert!(plausible(&p, 7.5, Some(&before)).is_ok());
-        assert!(plausible(&p, 20.0, None).is_err(), "wrong length");
-        let fewer = Probed { audio: 1, ..p };
+        let before = info(2, 2, 30.0);
+        let got = info(1, 2, 7.5);
+        assert!(plausible(&got, 7.5, Some(&before)).is_ok());
+        assert!(plausible(&got, 20.0, None).is_err(), "wrong length");
         assert!(
-            plausible(&fewer, 7.5, Some(&before)).is_err(),
+            plausible(&info(1, 1, 7.5), 7.5, Some(&before)).is_err(),
             "lost a track"
         );
-        let none = Probed {
-            video: 0,
-            duration: 7.5,
-            audio: 2,
-        };
-        assert!(plausible(&none, 7.5, None).is_err());
+        assert!(plausible(&info(0, 2, 7.5), 7.5, None).is_err(), "no video");
     }
 
     fn setup() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
@@ -759,7 +692,7 @@ mod tests {
         };
         assert_eq!(clip.video(), src);
         let trim = Trim::new(1.0, 4.5, 6.0).unwrap();
-        let got = encode(&Job::default(), Path::new("ffmpeg"), &clip, trim)
+        let got = encode(&Job::default(), &export::ffmpeg_path(), &clip, trim)
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert!((got - 3.5).abs() < 0.15, "{got}");
         let (video, part, orig) = (clip.video(), part_path(&clip), orig_path(&clip));
@@ -787,8 +720,8 @@ mod tests {
         let dur: f64 = v["format"]["duration"].as_str().unwrap().parse().unwrap();
         assert!((dur - 3.5).abs() < 0.15, "{dur}");
         // The original is still there, intact, until the undo window closes.
-        assert!(probe(Path::new("ffmpeg"), &orig).is_some_and(|p| (p.duration - 6.0).abs() < 0.2));
+        assert!(library::probe(&orig).is_some_and(|p| (p.duration - 6.0).abs() < 0.2));
         restore(&video, &orig).unwrap();
-        assert!(probe(Path::new("ffmpeg"), &video).is_some_and(|p| (p.duration - 6.0).abs() < 0.2));
+        assert!(library::probe(&video).is_some_and(|p| (p.duration - 6.0).abs() < 0.2));
     }
 }

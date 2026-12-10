@@ -342,6 +342,11 @@ pub fn cleanup_old(root: &Path, max_age: Duration, now: SystemTime) {
 }
 
 pub fn ffmpeg_path() -> PathBuf {
+    // Tests pick the ffmpeg under test; never in a real build.
+    #[cfg(test)]
+    if let Some(p) = std::env::var_os("CLIPPER_TEST_FFMPEG") {
+        return PathBuf::from(p);
+    }
     // Prefer a copy shipped beside the app; otherwise rely on PATH like the recorder does.
     if let Some(p) = std::env::current_exe()
         .ok()
@@ -804,7 +809,7 @@ mod tests {
                 muted,
                 mode,
             };
-            run(&job, Path::new("ffmpeg"), &req, &|_, _| {}).unwrap_or_else(|e| panic!("{e:?}"))
+            run(&job, &ffmpeg_path(), &req, &|_, _| {}).unwrap_or_else(|e| panic!("{e:?}"))
         };
         // Whole clip: remux, keeps the video and a single (mix) audio stream.
         let whole = run_mode(Mode::Original, t6(0.0, 6.0), Muted::default(), "whole");
@@ -834,7 +839,7 @@ mod tests {
     fn cancel_before_start_is_reported() {
         let job = Job::default();
         job.cancel();
-        let r = run_ffmpeg(&job, Path::new("ffmpeg"), &[], 1.0, &|_| {});
+        let r = run_ffmpeg(&job, &ffmpeg_path(), &[], 1.0, &|_| {});
         assert!(matches!(r, Err(RunError::Cancelled)));
     }
 }

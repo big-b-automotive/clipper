@@ -3,6 +3,7 @@ import {
   h, icon, clear, duration, clockTime, dayLabel, REASONS, clipTitle, thumbUrl, videoUrl, bytes,
   hotkeyLabel, keyOf, append,
 } from './util.js';
+import { createSelect } from './select.js';
 
 const SESSION_GAP_S = 90 * 60;
 const MAX_CHIPS = 3;
@@ -29,6 +30,13 @@ export function createLibrary({ openClip, goSettings }) {
   const filters = h('div', { class: 'filters' });
   const body = h('div', { class: 'lib-body' });
   const el = h('section', { class: 'library', 'aria-label': 'Library' }, filters, body);
+  // Kept across renders, so a background refresh cannot close it or drop its focus.
+  const gameSelect = createSelect({
+    label: 'Filter by game',
+    options: [['', 'All games']],
+    value: '',
+    onChange: (v) => { store.filter.game = v; store.filterTouched = true; render(); },
+  });
   let preview = null;
 
   function stopPreview() {
@@ -128,23 +136,19 @@ export function createLibrary({ openClip, goSettings }) {
       onclick: () => { f.review = key; store.filterTouched = true; render(); },
     }, label, count != null ? h('span', { class: 'count', text: count }) : null);
     const kept = store.clips.filter((c) => c.review === 'kept').length;
-    const select = h('select', {
-      'aria-label': 'Filter by game',
-      onchange: (e) => { f.game = e.target.value; store.filterTouched = true; render(); },
-    },
-    h('option', { value: '', text: 'All games' }),
-    store.games.map((g) => h('option', { value: g.id, text: g.name, selected: g.id === f.game })));
-    select.value = f.game;
+    gameSelect.setOptions([['', 'All games'], ...store.games.map((g) => [g.id, g.name])], f.game);
+    const hadFocus = document.activeElement === gameSelect.button;
     append(clear(filters), [
       h('div', { class: 'segmented', role: 'group', 'aria-label': 'Show' },
         seg('unreviewed', 'To review', store.unreviewed),
         seg('kept', 'Kept', kept),
         seg('all', 'All', store.clips.length)),
-      store.games.length > 1 || f.game ? h('label', { class: 'select-wrap' }, select) : null,
+      store.games.length > 1 || f.game ? gameSelect.button : null,
       f.game && f.review === 'unreviewed' && store.reviewBanner
         ? h('button', { class: 'pill-btn', type: 'button', onclick: () => { f.game = ''; store.reviewBanner = false; render(); } },
           `Reviewing ${store.games.find((g) => g.id === f.game)?.name || f.game}`, icon('x', 12))
         : null]);
+    if (hadFocus) gameSelect.button.focus();
   }
 
   function empty() {

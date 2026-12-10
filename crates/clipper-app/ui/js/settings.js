@@ -1,3 +1,4 @@
+import { createSelect } from './select.js';
 import { api } from './api.js';
 import { store, refreshConfig } from './store.js';
 import { toast } from './toast.js';
@@ -120,16 +121,16 @@ export function createSettings() {
   function phrases() {
     const list = h('div', { class: 'phrases' });
     const text = h('input', { type: 'text', class: 'tag-input', id: 'new-phrase', maxlength: '80', placeholder: 'A short phrase, like "that was insane"', 'aria-label': 'New phrase' });
-    const role = h('select', { id: 'new-role', 'aria-label': 'Role for the new phrase' },
-      Object.entries(ROLES).map(([v, l]) => h('option', { value: v, text: l })));
+    const roles = Object.entries(ROLES);
+    const role = createSelect({ label: 'Role for the new phrase', options: roles, value: roles[0][0] });
     const draw = () => {
       clear(list).append(...cfg().phrases.map((p, i) => {
-        const sel = h('select', { 'aria-label': `Role for "${p.text}"` },
-          Object.entries(ROLES).map(([v, l]) => h('option', { value: v, text: l })));
-        sel.value = p.role;
-        sel.addEventListener('change', () => { p.role = sel.value; save(); });
+        const sel = createSelect({
+          label: `Role for "${p.text}"`, options: roles, value: p.role,
+          onChange: (v) => { p.role = v; save(); },
+        });
         return h('div', { class: 'phrase' },
-          h('span', { class: 'phrase-text', text: `“${p.text}”` }), sel,
+          h('span', { class: 'phrase-text', text: `“${p.text}”` }), sel.button,
           h('button', {
             class: 'icon-btn', type: 'button', 'aria-label': `Remove "${p.text}"`,
             onclick: () => { cfg().phrases.splice(i, 1); save(); draw(); },
@@ -150,7 +151,7 @@ export function createSettings() {
     draw();
     return h('div', {},
       list,
-      h('div', { class: 'add-row phrase-add' }, text, role, h('button', { class: 'btn small', type: 'button', onclick: add }, icon('plus', 14), 'Add')));
+      h('div', { class: 'add-row phrase-add' }, text, role.button, h('button', { class: 'btn small', type: 'button', onclick: add }, icon('plus', 14), 'Add')));
   }
 
   function slider() {

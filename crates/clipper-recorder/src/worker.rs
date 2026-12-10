@@ -118,6 +118,8 @@ struct Rec {
 
 struct Session {
     pid: u32,
+    /// Lowercase executable file name, for the ignore list.
+    exe: String,
     proc: winutil::Process,
     hwnd: isize,
     name: String,
@@ -501,6 +503,7 @@ struct Worker {
     last_status: Option<Instant>,
     last_cleanup: Instant,
     last_tray: Option<(String, IconState)>,
+    hotkeys_on: bool,
     ffmpeg_ok: bool,
     last_ffmpeg_check: Instant,
     modules: HashMap<u32, (Instant, Option<Vec<String>>)>,
@@ -542,6 +545,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>, opts: Opts) {
         last_status: None,
         last_cleanup: now,
         last_tray: None,
+        hotkeys_on: false,
         ffmpeg_ok: find_ffmpeg().is_some(),
         last_ffmpeg_check: now,
         modules: HashMap::new(),
@@ -685,6 +689,13 @@ impl Worker {
                 s.tick(&mut self.ctx);
             }
         }
+        // Global hotkeys swallow the keys from every other app, so they exist only while recording.
+        let rec = self.recording();
+        if rec != self.hotkeys_on {
+            self.hotkeys_on = rec;
+            self.ctx.shared.hotkeys_active.store(rec, Ordering::SeqCst);
+            self.ctx.shared.post(WM_HOTKEYS_CHANGED);
+        }
         if self.last_status.is_none_or(|t| now.duration_since(t) >= STATUS_EVERY) {
             self.last_status = Some(now);
             self.write_outputs();
@@ -716,6 +727,11 @@ impl Worker {
         }
         let forced = self.opts.record_hwnd == Some(hwnd);
         let path = winutil::image_path(pid)?;
+        // Even the test override must respect the ignore list.
+        let exe_name = path.file_name()?.to_string_lossy().to_lowercase();
+        if detect::listed(&self.ctx.cfg.ignored, &exe_name) {
+            return None;
+        }
         if !forced {
             let mut f = winutil::facts(hwnd, false)?;
             let cfg = &self.ctx.cfg;
@@ -731,10 +747,12 @@ impl Worker {
         }
         let proc = winutil::Process::open(pid)?;
         let stem = path.file_stem()?.to_string_lossy().into_owned();
+        let exe = path.file_name()?.to_string_lossy().to_lowercase();
         let name = winutil::display_name(&path).unwrap_or_else(|| stem.clone());
         tracing::info!("game detected: {name} ({stem}, pid {pid})");
         Some(Session {
             pid,
+            exe,
             proc,
             hwnd,
             name,
@@ -750,6 +768,12 @@ impl Worker {
 
     fn update_sessions(&mut self) {
         for s in &mut self.sessions {
+            // Ending (not just pausing) the session means a later focus cannot resume it by pid.
+            if !s.ended && detect::session_blocked(&self.ctx.cfg.ignored, &s.exe) {
+                tracing::info!("{} is now ignored; stopping", s.name);
+                s.pause(&mut self.ctx);
+                s.ended = true;
+            }
             if !s.ended && s.proc.exited() {
                 tracing::info!("{} exited", s.name);
                 s.pause(&mut self.ctx);

@@ -220,10 +220,16 @@ fn mods(h: &Hotkey) -> HOT_KEY_MODIFIERS {
 fn register_hotkeys(ui: &Ui) {
     let hk: Hotkeys = ui.shared.hotkeys.lock().clone();
     let mut problems = Vec::new();
+    let active = ui.shared.hotkeys_active.load(std::sync::atomic::Ordering::SeqCst);
     // SAFETY: registers hotkeys against our own window on its own thread.
     unsafe {
         let _ = UnregisterHotKey(Some(ui.hwnd), HK_SAVE);
         let _ = UnregisterHotKey(Some(ui.hwnd), HK_MARK);
+        if !active {
+            // Not recording: leave the keys to whichever app wants them.
+            *ui.shared.hotkey_problem.lock() = None;
+            return;
+        }
         if RegisterHotKey(Some(ui.hwnd), HK_SAVE, mods(&hk.save), u32::from(hk.save.vk)).is_err() {
             problems.push("The save hotkey is in use by another app");
         }

@@ -64,6 +64,8 @@ pub struct Shared {
     pub toast: Mutex<Option<ToastReq>>,
     pub toast_capturable: bool,
     pub paused: AtomicBool,
+    /// Hotkeys are registered only while a session is recording.
+    pub hotkeys_active: AtomicBool,
     pub tx: Sender<Event>,
 }
 
@@ -80,6 +82,7 @@ impl Shared {
             toast: Mutex::new(None),
             toast_capturable,
             paused: AtomicBool::new(false),
+            hotkeys_active: AtomicBool::new(false),
             tx,
         }
     }

@@ -19,7 +19,8 @@ use windows::{
             },
         },
         UI::WindowsAndMessaging::{
-            GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsWindow,
+            GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+            GetWindowThreadProcessId, IsWindow, IsZoomed, WS_CAPTION,
         },
     },
     core::PCWSTR,
@@ -225,6 +226,13 @@ pub fn facts(h: isize, want_modules: bool) -> Option<Facts> {
         return None;
     }
     let (window, monitor, _) = geometry(h)?;
+    // SAFETY: plain queries on a window handle; stale handles just return 0/false.
+    let (style, zoomed) = unsafe {
+        (
+            GetWindowLongPtrW(hwnd(h), GWL_STYLE) as u32,
+            IsZoomed(hwnd(h)).as_bool(),
+        )
+    };
     let path = image_path(pid);
     let exe = path
         .as_ref()
@@ -243,6 +251,12 @@ pub fn facts(h: isize, want_modules: bool) -> Option<Facts> {
         window,
         monitor,
         modules: if want_modules { module_names(pid) } else { None },
+        caption: style & WS_CAPTION.0 == WS_CAPTION.0,
+        zoomed,
+        asar: path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .is_some_and(|d| d.join("resources").join("app.asar").exists()),
     })
 }
 

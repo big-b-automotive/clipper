@@ -31,6 +31,12 @@ pub struct Facts {
     pub monitor: Rect,
     /// Lowercase loaded module names; `None` when enumeration failed (anti-cheat).
     pub modules: Option<Vec<String>>,
+    /// Has a title bar (WS_CAPTION). Real fullscreen and borderless games do not.
+    pub caption: bool,
+    /// Maximized. With an auto-hidden taskbar a maximized app covers its whole monitor.
+    pub zoomed: bool,
+    /// `resources\app.asar` sits next to the exe: an Electron app.
+    pub asar: bool,
 }
 
 pub struct Lists<'a> {
@@ -109,6 +115,21 @@ const NEVER: &[&str] = &[
     "skype.exe",
     "discord.exe",
     "mstsc.exe",
+    // Password managers: never worth recording, and the privacy cost is high.
+    "1password.exe",
+    "bitwarden.exe",
+    "keepass.exe",
+    "keepassxc.exe",
+    "protonpass.exe",
+    "dashlane.exe",
+    "lastpass.exe",
+    // Messengers.
+    "signal.exe",
+    "telegram.exe",
+    "whatsapp.exe",
+    "element.exe",
+    "vesktop.exe",
+    "claude.exe",
 ];
 
 const NEVER_CLASSES: &[&str] = &["progman", "workerw", "shell_traywnd", "shell_secondarytraywnd"];
@@ -125,7 +146,28 @@ const GAME_DIRS: &[&str] = &[
     "\\ea games\\",
     "\\origin games\\",
     "\\rockstar games\\",
-    "\\games\\",
+];
+
+/// A folder merely called "games" proves little: it only counts for captionless windows.
+const LOOSE_GAME_DIR: &str = "\\games\\";
+
+/// Window classes of UI toolkits that host ordinary apps, not games.
+const APP_CLASS_PREFIXES: &[&str] = &[
+    "chrome_widgetwin_",
+    "cef",
+    "applicationframewindow",
+    "hwndwrapper",
+    "qt",
+    "cascadia",
+];
+
+/// Modules that mean a browser engine or WPF is rendering, which is what makes d3d11.dll
+/// show up in ordinary apps.
+const APP_MODULES: &[&str] = &[
+    "chrome_elf.dll",
+    "libcef.dll",
+    "webview2loader.dll",
+    "embeddedbrowserwebview.dll",
 ];
 
 const GFX_MODULES: &[&str] = &[
@@ -143,6 +185,7 @@ pub fn is_own(exe: &str, pid: u32, own_pid: u32) -> bool {
     pid == own_pid || OWN.contains(&exe)
 }
 
+/// A launcher-managed library folder: strong evidence on its own.
 pub fn in_game_dir(path: &str) -> bool {
     GAME_DIRS.iter().any(|d| path.contains(d))
 }
@@ -155,27 +198,50 @@ pub fn covers_monitor(f: &Facts) -> bool {
     f.window.covers(&f.monitor)
 }
 
+/// Whether the install path alone vouches for this window.
+fn path_qualifies(f: &Facts) -> bool {
+    in_game_dir(&f.path) || (f.path.contains(LOOSE_GAME_DIR) && !f.caption && !f.zoomed)
+}
+
+fn looks_like_app(f: &Facts, modules: &[String]) -> bool {
+    let class = f.class.to_lowercase();
+    f.caption
+        || f.zoomed
+        || f.asar
+        || f.path.contains("\\windows\\")
+        || APP_CLASS_PREFIXES.iter().any(|p| class.starts_with(p))
+        || modules
+            .iter()
+            .any(|m| APP_MODULES.contains(&m.as_str()) || m.starts_with("wpfgfx"))
+}
+
+fn excluded(l: &Lists, f: &Facts) -> bool {
+    f.exe.is_empty()
+        || is_own(&f.exe, f.pid, l.own_pid)
+        || listed(l.ignored, &f.exe)
+}
+
+pub fn listed(list: &[String], exe: &str) -> bool {
+    list.iter().any(|e| e.eq_ignore_ascii_case(exe))
+}
+
 /// Whether the module list could change the decision, so it is worth scanning for.
 pub fn wants_modules(l: &Lists, f: &Facts) -> bool {
-    !f.exe.is_empty()
-        && !is_own(&f.exe, f.pid, l.own_pid)
-        && !l.ignored.iter().any(|e| e.eq_ignore_ascii_case(&f.exe))
-        && !l.games.iter().any(|e| e.eq_ignore_ascii_case(&f.exe))
+    !excluded(l, f)
+        && !listed(l.games, &f.exe)
         && !NEVER.contains(&f.exe.as_str())
         && !NEVER_CLASSES.contains(&f.class.to_lowercase().as_str())
         && covers_monitor(f)
-        && !in_game_dir(&f.path)
+        && !path_qualifies(f)
 }
 
 /// Whether this foreground window should be recorded.
 pub fn is_game(l: &Lists, f: &Facts) -> bool {
-    if f.exe.is_empty() || is_own(&f.exe, f.pid, l.own_pid) {
+    if excluded(l, f) {
         return false;
     }
-    if l.ignored.iter().any(|e| e.eq_ignore_ascii_case(&f.exe)) {
-        return false;
-    }
-    if l.games.iter().any(|e| e.eq_ignore_ascii_case(&f.exe)) {
+    // Explicit config beats every heuristic, including the never-list.
+    if listed(l.games, &f.exe) {
         return true;
     }
     if NEVER.contains(&f.exe.as_str()) || NEVER_CLASSES.contains(&f.class.to_lowercase().as_str()) {
@@ -184,9 +250,20 @@ pub fn is_game(l: &Lists, f: &Facts) -> bool {
     if !covers_monitor(f) {
         return false;
     }
-    // A failed module scan says nothing about the game, so the path alone can qualify it.
-    let gfx = f.modules.as_deref().is_some_and(has_gfx_module);
-    gfx || in_game_dir(&f.path)
+    if path_qualifies(f) {
+        return true;
+    }
+    // Everything below is guesswork, and nearly every modern app loads d3d11, so a graphics
+    // module only counts when nothing says "ordinary app". A failed scan proves nothing.
+    match f.modules.as_deref() {
+        Some(m) => has_gfx_module(m) && !looks_like_app(f, m),
+        None => false,
+    }
+}
+
+/// An active session must stop when its executable is added to the ignore list.
+pub fn session_blocked(ignored: &[String], exe: &str) -> bool {
+    listed(ignored, exe)
 }
 
 /// Lowercase, filename-safe id from an executable stem.
@@ -231,7 +308,15 @@ mod tests {
             window: MON,
             monitor: MON,
             modules: Some(vec!["kernel32.dll".into()]),
+            caption: false,
+            zoomed: false,
+            asar: false,
         }
+    }
+
+    fn gfx(mut f: Facts) -> Facts {
+        f.modules = Some(vec!["d3d11.dll".into()]);
+        f
     }
 
     fn lists<'a>(games: &'a [String], ignored: &'a [String]) -> Lists<'a> {
@@ -242,52 +327,137 @@ mod tests {
         }
     }
 
+    fn game(f: &Facts) -> bool {
+        is_game(&lists(&[], &[]), f)
+    }
+
     #[test]
     fn fullscreen_in_library_path_is_a_game_even_if_modules_fail() {
         let mut f = facts("hades.exe", "c:\\program files (x86)\\steam\\steamapps\\common\\hades\\hades.exe");
         f.modules = None;
-        assert!(is_game(&lists(&[], &[]), &f));
+        assert!(game(&f));
     }
 
     #[test]
-    fn graphics_module_qualifies_without_known_path() {
+    fn graphics_module_qualifies_a_captionless_fullscreen_app() {
+        let f = facts("indie.exe", "d:\\stuff\\indie.exe");
+        assert!(!game(&f));
+        assert!(game(&gfx(f)));
+    }
+
+    #[test]
+    fn failed_module_scan_outside_a_game_dir_is_not_a_game() {
         let mut f = facts("indie.exe", "d:\\stuff\\indie.exe");
-        assert!(!is_game(&lists(&[], &[]), &f));
-        f.modules = Some(vec!["d3d11.dll".into()]);
-        assert!(is_game(&lists(&[], &[]), &f));
+        f.modules = None;
+        assert!(!game(&f));
+    }
+
+    #[test]
+    fn ordinary_apps_loading_d3d11_are_not_games() {
+        let base = gfx(facts("app.exe", "c:\\program files\\app\\app.exe"));
+        let mut with_caption = base.clone();
+        with_caption.caption = true;
+        let mut maximized = base.clone();
+        maximized.zoomed = true;
+        let mut electron = base.clone();
+        electron.asar = true;
+        let mut chrome_class = base.clone();
+        chrome_class.class = "Chrome_WidgetWin_1".into();
+        let mut uwp = base.clone();
+        uwp.class = "ApplicationFrameWindow".into();
+        let mut wpf = base.clone();
+        wpf.class = "HwndWrapper[App;;1234]".into();
+        let mut qt = base.clone();
+        qt.class = "Qt5152QWindowIcon".into();
+        let mut terminal = base.clone();
+        terminal.class = "CASCADIA_HOSTING_WINDOW_CLASS".into();
+        let mut in_windows = base.clone();
+        in_windows.path = "c:\\windows\\system32\\thing.exe".into();
+        for (name, f) in [
+            ("caption", with_caption),
+            ("maximized", maximized),
+            ("electron", electron),
+            ("chrome class", chrome_class),
+            ("uwp", uwp),
+            ("wpf class", wpf),
+            ("qt", qt),
+            ("terminal", terminal),
+            ("windows dir", in_windows),
+        ] {
+            assert!(!game(&f), "{name}");
+        }
+        for m in ["chrome_elf.dll", "libcef.dll", "webview2loader.dll", "embeddedbrowserwebview.dll", "wpfgfx_cor3.dll"] {
+            let mut f = base.clone();
+            f.modules = Some(vec!["d3d11.dll".into(), m.into()]);
+            assert!(!game(&f), "{m}");
+        }
+        assert!(game(&base));
+    }
+
+    #[test]
+    fn game_dir_beats_app_heuristics() {
+        let mut f = gfx(facts("g.exe", "d:\\steamapps\\common\\g\\g.exe"));
+        f.caption = true;
+        f.class = "Chrome_WidgetWin_1".into();
+        assert!(game(&f));
+    }
+
+    #[test]
+    fn generic_games_folder_needs_a_captionless_window() {
+        let mut f = facts("x.exe", "c:\\games\\x\\x.exe");
+        f.modules = None;
+        assert!(game(&f));
+        f.caption = true;
+        assert!(!game(&f));
+        f.caption = false;
+        f.zoomed = true;
+        assert!(!game(&f));
+        f.zoomed = false;
+        f.window = Rect { left: 0, top: 0, right: 800, bottom: 600 };
+        assert!(!game(&f));
     }
 
     #[test]
     fn windowed_is_not_a_game_unless_configured() {
-        let mut f = facts("indie.exe", "c:\\games\\indie.exe");
-        f.window = Rect {
-            left: 100,
-            top: 100,
-            right: 900,
-            bottom: 700,
-        };
-        assert!(!is_game(&lists(&[], &[]), &f));
+        let mut f = facts("indie.exe", "c:\\steamapps\\common\\indie.exe");
+        f.window = Rect { left: 100, top: 100, right: 900, bottom: 700 };
+        assert!(!game(&f));
         let games = vec!["indie.exe".to_string()];
         assert!(is_game(&lists(&games, &[]), &f));
     }
 
     #[test]
     fn ignored_beats_games_and_everything() {
-        let f = facts("indie.exe", "c:\\games\\indie.exe");
+        let f = facts("indie.exe", "c:\\steamapps\\common\\indie.exe");
         let both = vec!["indie.exe".to_string()];
         assert!(!is_game(&lists(&both, &both), &f));
+        assert!(!is_game(&lists(&[], &both), &f));
     }
 
     #[test]
-    fn browsers_players_and_shell_are_never_games() {
-        for exe in ["chrome.exe", "vlc.exe", "explorer.exe", "code.exe", "zoom.exe"] {
-            let mut f = facts(exe, "c:\\games\\x\\y.exe");
-            f.modules = Some(vec!["d3d11.dll".into()]);
-            assert!(!is_game(&lists(&[], &[]), &f), "{exe}");
+    fn never_list_covers_browsers_players_shell_and_private_apps() {
+        for exe in [
+            "chrome.exe", "vlc.exe", "explorer.exe", "code.exe", "zoom.exe", "1password.exe",
+            "bitwarden.exe", "keepassxc.exe", "signal.exe", "telegram.exe", "claude.exe",
+            "vesktop.exe", "protonpass.exe",
+        ] {
+            let f = gfx(facts(exe, "c:\\steamapps\\common\\y\\y.exe"));
+            assert!(!game(&f), "{exe}");
         }
-        let mut f = facts("x.exe", "c:\\games\\x.exe");
+        let mut f = facts("x.exe", "c:\\steamapps\\common\\x.exe");
         f.class = "WorkerW".into();
-        assert!(!is_game(&lists(&[], &[]), &f));
+        assert!(!game(&f));
+    }
+
+    #[test]
+    fn explicit_games_entry_beats_the_never_list() {
+        let games = vec!["claude.exe".to_string(), "chrome.exe".to_string()];
+        let mut f = facts("claude.exe", "c:\\apps\\claude.exe");
+        f.caption = true;
+        f.window = Rect { left: 0, top: 0, right: 10, bottom: 10 };
+        assert!(is_game(&lists(&games, &[]), &f));
+        f.exe = "chrome.exe".into();
+        assert!(is_game(&lists(&games, &[]), &f));
     }
 
     #[test]
@@ -298,6 +468,21 @@ mod tests {
         let mut g = facts("whatever.exe", "");
         g.pid = 99;
         assert!(!is_game(&lists(&["whatever.exe".to_string()], &[]), &g));
+    }
+
+    #[test]
+    fn active_session_is_blocked_once_exe_is_ignored() {
+        let ignored = vec!["game.exe".to_string()];
+        assert!(session_blocked(&ignored, "GAME.exe"));
+        assert!(!session_blocked(&ignored, "other.exe"));
+        assert!(!session_blocked(&[], "game.exe"));
+    }
+
+    #[test]
+    fn scan_is_skipped_when_the_path_already_decides() {
+        let l = lists(&[], &[]);
+        assert!(!wants_modules(&l, &facts("a.exe", "c:\\steamapps\\common\\a.exe")));
+        assert!(wants_modules(&l, &facts("a.exe", "c:\\stuff\\a.exe")));
     }
 
     #[test]

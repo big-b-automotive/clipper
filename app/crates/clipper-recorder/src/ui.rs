@@ -31,7 +31,7 @@ use windows::{
                 MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
                 RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN,
                 TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_DESTROY,
-                WM_HOTKEY, WM_LBUTTONDBLCLK, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+                WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW,
                 WS_POPUP,
             },
         },
@@ -257,7 +257,7 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
         }
         WM_TRAY => {
             match lp.0 as u32 {
-                WM_LBUTTONDBLCLK => open_app(),
+                WM_LBUTTONUP => open_app(),
                 WM_RBUTTONUP => show_menu(&shared, h),
                 _ => {}
             }

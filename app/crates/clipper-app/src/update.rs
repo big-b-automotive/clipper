@@ -26,7 +26,8 @@ const MAX_SETUP_BYTES: u64 = 300 << 20;
 const MAX_REDIRECTS: usize = 5;
 const SETUP_ARGS: [&str; 4] = ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1"];
 
-pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+/// `x.y.z` for a release, the short commit hash for any other build.
+pub const CURRENT: &str = env!("CLIPPER_VERSION");
 
 // ---- versions
 
@@ -62,8 +63,12 @@ impl fmt::Display for Version {
 }
 
 fn current() -> Version {
-    // The workspace version is checked to be x.y.z by a test.
-    Version::parse(CURRENT).unwrap_or(Version(0, 0, 0))
+    // A build that is not a release is never offered an update: it may well be newer.
+    Version::parse(CURRENT).unwrap_or(if cfg!(test) {
+        Version(0, 1, 0)
+    } else {
+        Version(u32::MAX, 0, 0)
+    })
 }
 
 // ---- where to ask
@@ -650,8 +655,12 @@ mod tests {
     }
 
     #[test]
-    fn the_workspace_version_is_strict() {
-        assert!(Version::parse(CURRENT).is_some(), "{CURRENT}");
+    fn the_build_version_is_a_release_or_a_commit() {
+        let hash = CURRENT.len() == 7 && CURRENT.bytes().all(|b| b.is_ascii_hexdigit());
+        assert!(
+            Version::parse(CURRENT).is_some() || hash || CURRENT == "dev",
+            "{CURRENT}"
+        );
     }
 
     #[test]

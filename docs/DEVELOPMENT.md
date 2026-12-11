@@ -34,9 +34,8 @@ To make the installer yourself, see [Releasing](#releasing).
 ## Releasing
 Releases are built by GitHub Actions; nothing is built or uploaded by hand.
 
-1. Set the new version in `[workspace.package]` of `app/Cargo.toml` and let `Cargo.lock` update.
-2. Commit, then tag and push: `git tag vX.Y.Z && git push origin main vX.Y.Z`.
-3. `release.yml` checks that the tag equals the workspace version, builds, runs the tests against the minimal FFmpeg, and publishes `Clipper-X.Y.Z-setup.exe` and `Clipper-X.Y.Z.zip` with generated notes. A version with a suffix (`1.0.0-rc1`) is marked as a prerelease.
+1. Commit, then tag and push: `git tag vX.Y.Z && git push origin main vX.Y.Z`.
+2. `release.yml` takes the version from the tag, builds with it (`CLIPPER_VERSION`), runs the tests against the minimal FFmpeg, and publishes `Clipper-X.Y.Z-setup.exe` and `Clipper-X.Y.Z.zip` with generated notes. A version with a suffix (`1.0.0-rc1`) is marked as a prerelease.
 
 "Run workflow" on `release.yml` does everything except publish; the files are attached to the run. The installer's silent update mode is `/SILENT /SUPPRESSMSGBOXES /NORESTART /UPDATE=1`.
 

@@ -3,7 +3,8 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+# Not the release version: that comes from the git tag (see docs/DEVELOPMENT.md).
+version = "0.0.0"
 edition = "2024"
 publish = false
 

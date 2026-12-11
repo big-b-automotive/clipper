@@ -5,6 +5,19 @@ import { toast } from './toast.js';
 import { h, icon, clear, vkFromCode, hotkeyLabel, appIcon } from './util.js';
 
 const ROLES = { heads_up: 'Heads-up', clip_it: 'Clip it' };
+const WHEN = [
+  ['game_running', 'When a game is running'],
+  ['game_focused', 'When a game is focused'],
+  ['always', 'Always'],
+];
+// Each "when" keeps its own capture choice, so the box below follows the selected one.
+const CAPTURE_KEY = { game_focused: 'capture_focused', game_running: 'capture_running', always: 'capture_always' };
+const CAPTURE = [['window', 'Game window'], ['desktop', 'Desktop']];
+const WHEN_NOTE = {
+  game_running: 'Starts when a game comes to the front and keeps going when you tab out, until the game closes. If the game window goes away, the picture turns black but sound keeps recording.',
+  game_focused: 'Records while a game is in front. When you tab out, the picture turns black and nothing is heard, and recording carries on when you return.',
+  always: 'Records whatever you are doing, with no game needed.',
+};
 
 export function createSettings({ updater }) {
   const el = h('section', { class: 'settings', 'aria-label': 'Settings' });
@@ -245,15 +258,45 @@ export function createSettings({ updater }) {
     return box;
   }
 
+  function whenSelect() {
+    const sel = createSelect({
+      label: 'When to record', options: WHEN, value: cfg().record_when,
+      onChange: (v) => { cfg().record_when = v; save(); render(); },
+    });
+    sel.button.id = 'when';
+    sel.button.setAttribute('aria-describedby', 'when-d');
+    return sel.button;
+  }
+
+  /** The capture choice for the selected "when", boxed under that name. */
+  function captureBox() {
+    const when = cfg().record_when;
+    const key = CAPTURE_KEY[when];
+    const title = WHEN.find(([v]) => v === when)[1];
+    const sel = createSelect({
+      label: `What to capture ${title.toLowerCase()}`, options: CAPTURE, value: cfg()[key],
+      onChange: (v) => { cfg()[key] = v; save(); render(); },
+    });
+    sel.button.id = 'capture';
+    sel.button.setAttribute('aria-describedby', 'capture-d');
+    const desc = cfg()[key] === 'desktop'
+      ? 'The whole screen, including everything on it. Audio is everything your PC plays.'
+      : 'Only the game, so nothing else on your screen is recorded.';
+    return h('div', { class: 'mode-box', role: 'group', 'aria-labelledby': 'mode-box-title' },
+      h('h3', { class: 'mode-box-title', id: 'mode-box-title', text: title }),
+      row('What to capture', desc, sel.button, 'capture'));
+  }
+
   function render() {
     if (!cfg()) return;
     const c = cfg();
+    const alwaysOn = c.record_when === 'always';
     /** Greys a row out and makes it unusable while "Always record" makes it irrelevant. */
     const off = (r) => {
-      if (c.record_all) {
+      if (alwaysOn) {
         r.classList.add('off');
         r.inert = true;
-        r.title = 'Not used while Always record is on.';
+        r.title = 'Not used while recording is set to Always.';
       }
       return r;
     };
@@ -301,8 +344,11 @@ export function createSettings({ updater }) {
           row('Delete unreviewed clips after', 'Kept clips stay. 0 means never.',
             numberInput('exp', 'expire_days', { min: 0, max: 3650, step: 1, unit: 'days' }), 'exp')),
 
-        section('Apps', null,
-          row('Always record', 'Record whatever program is in front, not just games. The two lists below are not used while this is on.', sw('recordall', 'record_all', render), 'recordall'),
+        section('Recording', null,
+          row('When to record', WHEN_NOTE[c.record_when], whenSelect(), 'when'),
+          captureBox()),
+
+        section('Apps', alwaysOn ? 'Not used while recording is set to Always.' : null,
           row('Voice chat apps', 'Always recorded as Chat. Use the program name, like discord.exe.', tagList('chat_apps', 'name.exe', 'chatapps'), 'chatapps'),
           off(row('Treat as games', 'Programs Clipper should always treat as games, even if they are not in your library yet. Use the program name.', tagList('games', 'name.exe', 'gameapps'), 'gameapps')),
           off(row('Never record', 'Clipper will ignore these programs.', tagList('ignored', 'name.exe', 'ignoreapps'), 'ignoreapps'))),

@@ -125,9 +125,10 @@ impl Default for Tuning {
             w_mic: 1.0,
             w_chat: 0.9,
             w_game: 0.8,
-            // Below the strictest moderate threshold (0.45 * 1.3), so the sensitivity
-            // slider can always shut visual corroboration out.
-            w_visual: 0.55,
+            // Many games' best moments look ordinary (Minecraft), so visual is weak
+            // corroboration: it only reaches a moderate threshold (0.45 * k) at high
+            // sensitivity, or once learned weights raise it for a game where it matters.
+            w_visual: 0.35,
             phrase_score: 0.6,
             strong: 0.75,
             moderate: 0.45,
@@ -1059,7 +1060,13 @@ mod tests {
 
     #[test]
     fn visual_plus_moderate_audio_triggers() {
-        let mut s = Sim::new();
+        // Visual is weak: it only counts as a moderate signal once learned weights
+        // raise it for a game where it matters.
+        let w = Weights {
+            visual: 1.5,
+            ..Weights::default()
+        };
+        let mut s = Sim::with(Detector::new(0.5, w));
         s.run(60);
         s.step(|f| {
             moderate_game(f);
@@ -1068,6 +1075,18 @@ mod tests {
         s.run(15);
         assert_eq!(s.detected(), 1);
         assert!(s.saves()[0].reasons.contains(&Reason::Visual));
+    }
+
+    #[test]
+    fn visual_with_default_weight_does_not_pair_with_moderate_audio() {
+        let mut s = Sim::new();
+        s.run(60);
+        s.step(|f| {
+            moderate_game(f);
+            f.video.flash = 1.0;
+        });
+        s.run(15);
+        assert_eq!(s.detected(), 0);
     }
 
     #[test]

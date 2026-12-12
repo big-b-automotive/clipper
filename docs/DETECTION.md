@@ -8,7 +8,7 @@ A `FeatureFrame` every 250 ms: loudness, spectral flux and voice likelihood for 
 ## Scoring
 1. **Baseline.** Each signal is compared with its own rolling median and spread (MAD) over 2 minutes, so a loud game is not permanently "notable". No automatic triggers in the first 20 seconds.
 2. **Signals**, each 0-1: mic excitement, chat excitement, game audio spike, visual change. Mic weighs most. Mic and chat only count when they sound like voice. The Other track is ignored.
-3. **Trigger** on one very strong *audio* signal, or two moderate signals within 4 seconds. Visual change never triggers alone.
+3. **Trigger** on one very strong *audio* signal, or two moderate signals within 4 seconds. Visual change never triggers alone, and is weighted low (many games' best moments look ordinary), so it only counts as a moderate signal at high sensitivity.
 4. **Veto** loading screens, menus and fades (frozen or near-black video), and unfocused time. Visual vetoes do not block strong mic reactions: laughing at a loading screen is still a moment.
 5. **Hindsight.** Wait 10 seconds after the last trigger, merging further ones, then trim from 8 seconds before the first to 5 after the last, clamped to 15-45 seconds. Cooldown prevents duplicate clips.
 

@@ -39,6 +39,10 @@ pub enum Action {
 /// Every threshold in one place: all of them are guesses until developer logs say otherwise.
 struct Tuning {
     baseline: i64,
+    /// Mic and chat only add a sample while someone is speaking, often a few seconds
+    /// per minute, so their baseline needs a longer memory than `baseline` to hold
+    /// enough speech to compare against.
+    voice_baseline: i64,
     warmup: i64,
     /// Voiced frames needed before a voice baseline is trusted (5 s).
     min_voiced: usize,
@@ -103,6 +107,7 @@ impl Default for Tuning {
     fn default() -> Self {
         Self {
             baseline: 120 * SECOND,
+            voice_baseline: 20 * 60 * SECOND,
             warmup: 20 * SECOND,
             min_voiced: 20,
             min_frames: 40,
@@ -115,7 +120,8 @@ impl Default for Tuning {
             voice_z: (1.5, 4.5),
             game_z: (2.5, 6.0),
             flux_z: (1.0, 4.0),
-            fallback_db: (-35.0, -12.0),
+            // Normal speech sits around -17 dB, so this must not start below it.
+            fallback_db: (-20.0, -4.0),
             flux_share: 0.2,
             // Flash, cut, motion. A quiet baseline has almost no spread, so these decide
             // what counts as unusual: ordinary cuts reach 0.7 and ordinary motion 0.35.
@@ -558,13 +564,14 @@ impl Detector {
 
     fn update_baselines(&mut self, f: &FeatureFrame, black: bool) {
         let (t, w) = (f.t, self.tu.baseline);
+        let vw = self.tu.voice_baseline;
         let (silence, voiced) = (self.tu.silence_db, self.tu.voiced);
         for (ch, a) in [(&mut self.mic, &f.mic), (&mut self.chat, &f.chat)] {
             let (rms, voice) = (fin(a.rms_db, -100.0), fin(a.voice, 0.0));
             // Silence and non-speech would drag the median to the floor.
             if rms > silence && voice >= voiced {
-                ch.loud.push(t, rms, w);
-                ch.flux.push(t, fin(a.flux, 0.0), w);
+                ch.loud.push(t, rms, vw);
+                ch.flux.push(t, fin(a.flux, 0.0), vw);
             }
         }
         let rms = fin(f.game.rms_db, -100.0);
@@ -1019,6 +1026,46 @@ mod tests {
                 flux: 0.1,
                 voice: 0.9,
             }
+        });
+        s.run(15);
+        assert!(s.log.is_empty(), "{:?}", s.log);
+    }
+
+    #[test]
+    fn rare_speaker_talking_normally_is_not_excitement() {
+        let mut s = Sim::new();
+        // Four seconds of speech around -16 dB every two minutes, for ten minutes: too
+        // little speech inside any 120 s window to be a baseline on its own.
+        for minute in 0..5 {
+            for sec in 0..120 {
+                for q in 0..4 {
+                    let talking = sec < 4;
+                    s.step(|f| {
+                        f.mic = if talking {
+                            AudioFeat {
+                                rms_db: -16.0 + ((q + minute) % 3) as f32,
+                                flux: 0.1,
+                                voice: 0.9,
+                            }
+                        } else {
+                            AudioFeat {
+                                rms_db: -100.0,
+                                flux: 0.0,
+                                voice: 0.0,
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        // A bit louder than usual, together with a moderate game sound.
+        s.step(|f| {
+            f.mic = AudioFeat {
+                rms_db: -12.0,
+                flux: 0.1,
+                voice: 0.9,
+            };
+            moderate_game(f);
         });
         s.run(15);
         assert!(s.log.is_empty(), "{:?}", s.log);

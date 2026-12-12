@@ -117,13 +117,17 @@ impl Default for Tuning {
             flux_z: (1.0, 4.0),
             fallback_db: (-35.0, -12.0),
             flux_share: 0.2,
-            visual_floor: (0.1, 0.1, 0.03),
+            // Flash, cut, motion. A quiet baseline has almost no spread, so these decide
+            // what counts as unusual: ordinary cuts reach 0.7 and ordinary motion 0.35.
+            visual_floor: (0.1, 0.15, 0.08),
             visual_z: (3.0, 7.0),
             motion_z: (4.0, 10.0),
             w_mic: 1.0,
             w_chat: 0.9,
             w_game: 0.8,
-            w_visual: 0.6,
+            // Below the strictest moderate threshold (0.45 * 1.3), so the sensitivity
+            // slider can always shut visual corroboration out.
+            w_visual: 0.55,
             phrase_score: 0.6,
             strong: 0.75,
             moderate: 0.45,

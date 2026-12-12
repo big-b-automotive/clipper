@@ -76,7 +76,12 @@ fn every_setting_is_on_the_settings_page_and_nothing_else_is() {
     // A control for a setting the backend lacks is silently dropped on save, so it turns
     // itself off again. Every name the page writes must be a real setting.
     let mut used = property_uses(&js);
-    for (func, index) in [("sw", 1), ("numberInput", 1), ("tagList", 0), ("hotkeyButton", 1)] {
+    for (func, index) in [
+        ("sw", 1),
+        ("numberInput", 1),
+        ("tagList", 0),
+        ("hotkeyButton", 1),
+    ] {
         used.extend(quoted_args(&js, func, index));
     }
     let unknown: Vec<&String> = used.iter().filter(|k| !keys.contains(*k)).collect();
@@ -99,7 +104,10 @@ fn the_policy_allows_what_the_page_loads() {
     };
     let clip = "http://clip.localhost";
     let mut uses_fetch = Vec::new();
-    for entry in std::fs::read_dir(crate_dir().join("ui/js")).unwrap().flatten() {
+    for entry in std::fs::read_dir(crate_dir().join("ui/js"))
+        .unwrap()
+        .flatten()
+    {
         let js = std::fs::read_to_string(entry.path()).unwrap();
         if js.contains("fetch(") || js.contains("XMLHttpRequest") {
             uses_fetch.push(entry.file_name().to_string_lossy().into_owned());
@@ -122,7 +130,10 @@ fn the_policy_allows_what_the_page_loads() {
     );
     for tag in html.split("<script").skip(1) {
         let head = &tag[..tag.find('>').unwrap_or(tag.len())];
-        assert!(head.contains("src="), "inline scripts are blocked by the policy");
+        assert!(
+            head.contains("src="),
+            "inline scripts are blocked by the policy"
+        );
     }
 }
 

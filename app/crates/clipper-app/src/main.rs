@@ -13,9 +13,9 @@ mod protocol;
 mod recorder;
 mod settings;
 mod trim;
-mod update;
 #[cfg(test)]
 mod ui_contract;
+mod update;
 
 use commands::AppState;
 use std::{

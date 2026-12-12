@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: http://clip.localhost; media-src http://clip.localhost; connect-src ipc: http://ipc.localhost; font-src 'self'; base-uri 'none'; form-action 'none'"
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: http://clip.localhost; media-src http://clip.localhost; connect-src ipc: http://ipc.localhost http://clip.localhost; font-src 'self'; base-uri 'none'; form-action 'none'"
     }
   },
   "bundle": {

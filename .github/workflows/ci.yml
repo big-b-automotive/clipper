@@ -58,3 +58,7 @@ jobs:
         run: |
           mkdir -p "$CLIPPER_HOME"
           cargo test --workspace --locked
+      # Boots the real UI in the runner's Edge under the app's real Content-Security-Policy,
+      # with the backend stubbed (app/tests/ui). Needs no install: Node and Edge are on the image.
+      - name: UI walk-through
+        run: node tests/ui/run.mjs

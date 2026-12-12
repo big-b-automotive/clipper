@@ -31,6 +31,13 @@ To make the installer yourself, see [Releasing](#releasing).
 | Files instead of IPC | The app is usually not running. Nothing to keep in sync. |
 | Categories, not a track per process | Bounded memory and a predictable track order. |
 
+## Testing the UI
+`cargo test` covers the Rust side, including `ui_contract` in `clipper-app`: every setting has a control on the settings page, the page writes no setting the backend lacks, and the Content-Security-Policy allows what the scripts load. After changing `Config`, run the tests once with `UPDATE_UI_FIXTURE=1` to refresh `app/tests/ui/default-config.json`.
+
+`node tests/ui/run.mjs` (from `app/`) boots the real `index.html` in a Chromium-based browser under the app's real policy, with the backend stubbed in `tests/ui/stub.js`. It opens Settings, changes a setting, opens a clip and checks that its tracks load, and fails on any policy violation or script error. CI runs it in the `test` job. Extend `tests/ui/drive.js` when you add a screen or a feature that talks to `clip://`. `--serve` serves the page without launching a browser, so you can open it in any browser and read `#__result`.
+
+A feature is not done until the test that would have caught it failing exists: if a change touches the page, the policy or the config, add a step or an assertion with it.
+
 ## Releasing
 Releases are built by GitHub Actions; nothing is built or uploaded by hand.
 

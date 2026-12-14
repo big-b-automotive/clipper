@@ -3,6 +3,7 @@ name = "clipper-video"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 clipper-core.workspace = true

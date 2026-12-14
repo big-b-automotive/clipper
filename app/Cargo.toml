@@ -6,6 +6,7 @@ members = ["crates/*"]
 # Not the release version: that comes from the git tag (see docs/DEVELOPMENT.md).
 version = "0.0.0"
 edition = "2024"
+license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]

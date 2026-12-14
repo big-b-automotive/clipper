@@ -1,6 +1,9 @@
 Third-party software in Clipper
 ===============================
 
+Clipper itself is licensed under the GNU General Public License, version 3 or later (COPYING,
+the full text). Its source code: https://github.com/big-b-automotive/clipper
+
 Clipper runs entirely on your PC. These are the parts of it that are not ours.
 
 ffmpeg.exe

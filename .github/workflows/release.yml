@@ -161,6 +161,7 @@ jobs:
           cp ffmpeg-dl/ffmpeg.exe "$stage/"
           cp model/* "$stage/models/kws/"
           cp app/installer/licenses/* "$stage/licenses/"
+          cp LICENSE "$stage/licenses/COPYING"
           cp ffmpeg-dl/COPYING.GPLv2 ffmpeg-dl/COPYING.x264 ffmpeg-dl/BUILDINFO.txt "$stage/licenses/"
           cp THIRD-PARTY-LICENSES.html "$stage/licenses/"
           {

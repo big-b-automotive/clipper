@@ -27,6 +27,9 @@ Everything Clipper needs is included, so there's nothing else to set up. The ins
 ## Your files
 Clips are saved to `Videos\Clipper` and settings to `%APPDATA%\Clipper`. Uninstalling keeps both.
 
+## License
+Clipper is free software under the [GNU General Public License, version 3 or later](LICENSE). The parts that are not ours keep their own licenses; the installer lists them in `licenses\LICENSES.txt`.
+
 ## Learn more
 - [Product](docs/PRODUCT.md): goals, behavior, and limits
 - [Detection](docs/DETECTION.md): how moments are found, and how to tune it

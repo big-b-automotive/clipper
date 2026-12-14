@@ -14,17 +14,44 @@ async function step(name, fn) {
   try { await fn(); steps.push({ name, ok: true }); } catch (e) { steps.push({ name, ok: false, detail: String(e.message || e) }); }
 }
 const $ = (s) => document.querySelector(s);
-const sections = () => [...document.querySelectorAll('h2')].map((h) => h.textContent);
 
 await step('library lists the clip', () => until(() => $('.card-open'), 'a clip card'));
 
-await step('settings has a Recording section that saves "Always"', async () => {
+const openPage = async (id) => {
+  $(`[data-page=${id}]`).click();
+  await until(() => $(`[data-page=${id}].on`), `the ${id} page`);
+};
+
+await step('settings has a page per topic', async () => {
   $('[data-view=settings]').click();
-  await until(() => sections().includes('Recording'), 'the Recording section');
+  await until(() => $('[data-page]'), 'the settings sections');
+  for (const id of ['recording', 'clipping', 'phrases', 'apps', 'storage', 'general']) {
+    await openPage(id);
+    if (!$('.settings-pane .row')) throw new Error(`the ${id} page is empty`);
+  }
+});
+
+await step('the trigger switches sit under the master switch', async () => {
+  await openPage('clipping');
+  $('#clip-game').click();
+  await until(() => window.__report.saved.at(-1)?.clip_game === false, 'clip_game to be saved as off');
+  if (window.__report.saved.at(-1).clip_phrases !== true) throw new Error('phrases were switched off too');
+  $('#auto').click();
+  await until(() => $('.sub-rows.off')?.inert, 'the triggers to grey out');
+  await openPage('phrases');
+  if (!$('#phrases-off')) throw new Error('the phrases page does not say they are switched off');
+  await openPage('clipping');
+  $('#auto').click();
+  await until(() => window.__report.saved.at(-1)?.auto_clip === true && !$('.sub-rows.off'), 'the triggers to come back');
+});
+
+await step('the recording page saves "Always"', async () => {
+  await openPage('recording');
   $('#when').click();
   const opt = await until(() => [...document.querySelectorAll('[role=option]')].find((o) => o.textContent === 'Always'), 'the Always option');
   opt.click();
   await until(() => window.__report.saved.at(-1)?.record_when === 'always', 'record_when to be saved as always');
+  await openPage('apps');
   await until(() => document.querySelectorAll('.row.off').length === 2, 'the app lists to grey out');
 });
 

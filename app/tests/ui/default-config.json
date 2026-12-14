@@ -1,6 +1,10 @@
 {
   "sensitivity": 0.5,
   "auto_clip": true,
+  "clip_mic": true,
+  "clip_chat": true,
+  "clip_game": true,
+  "clip_phrases": true,
   "record_mic": true,
   "record_chat": true,
   "toast": true,

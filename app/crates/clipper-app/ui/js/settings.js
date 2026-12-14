@@ -4,6 +4,15 @@ import { store, refreshConfig, refreshUpdate } from './store.js';
 import { toast } from './toast.js';
 import { h, icon, clear, vkFromCode, hotkeyLabel, appIcon } from './util.js';
 
+// One short page at a time, listed down the side.
+const PAGES = [
+  ['recording', 'Recording'],
+  ['clipping', 'Clipping'],
+  ['phrases', 'Phrases'],
+  ['apps', 'Apps'],
+  ['storage', 'Storage'],
+  ['general', 'General'],
+];
 const ROLES = { heads_up: 'Heads-up', clip_it: 'Clip it' };
 const WHEN = [
   ['game_running', 'When a game is running'],
@@ -22,6 +31,8 @@ const WHEN_NOTE = {
 export function createSettings({ updater }) {
   const el = h('section', { class: 'settings', 'aria-label': 'Settings' });
   let capture = null; // { which, button }
+  // The open page, kept while the app is open.
+  let page = 'recording';
   let saveTimer = null;
   let saveSeq = 0;
   // From the registry, not the config: another copy or the tray menu may have changed it.
@@ -287,81 +298,139 @@ export function createSettings({ updater }) {
       row('What to capture', desc, sel.button, 'capture'));
   }
 
-  function render() {
-    if (!cfg()) return;
+  /** Greys a row out and makes it unusable while another setting makes it irrelevant. */
+  function off(r, when, why) {
+    if (when) {
+      r.classList.add('off');
+      r.inert = true;
+      r.title = why;
+    }
+    return r;
+  }
+
+  const alwaysWhy = 'Not used while recording is set to Always.';
+
+  function recordingPage() {
+    return [
+      section('When to record', null,
+        row('When to record', WHEN_NOTE[cfg().record_when], whenSelect(), 'when'),
+        captureBox()),
+      section('Sound', null,
+        row('Listen to my microphone', 'Your reactions are the strongest sign of a good moment.', sw('mic', 'record_mic', render), 'mic'),
+        row("Listen to friends' voices", 'Voice chat apps are recorded as their own track.', sw('chat', 'record_chat', render), 'chat')),
+    ];
+  }
+
+  function clippingPage() {
     const c = cfg();
-    const alwaysOn = c.record_when === 'always';
-    /** Greys a row out and makes it unusable while "Always record" makes it irrelevant. */
-    const off = (r) => {
-      if (alwaysOn) {
-        r.classList.add('off');
-        r.inert = true;
-        r.title = 'Not used while recording is set to Always.';
-      }
-      return r;
-    };
+    const manual = !c.auto_clip;
+    const manualWhy = 'Not used while automatic clips are off.';
+    const trigger = (id, key, label, desc) => row(label, desc, sw(id, key), id);
+    const sens = h('div', { class: 'row wide' }, slider());
+    return [
+      section('Automatic clips', null,
+        row('Save clips automatically', 'Turn off to clip only with the hotkey.', sw('auto', 'auto_clip', render), 'auto'),
+        off(h('div', { class: 'sub-rows', role: 'group', 'aria-label': 'What can start a clip' },
+          off(trigger('clip-mic', 'clip_mic', 'My reactions', c.record_mic ? 'You shouting or laughing.' : 'The microphone is switched off under Recording.'),
+            !c.record_mic, 'The microphone is switched off under Recording.'),
+          off(trigger('clip-chat', 'clip_chat', "Friends' reactions", c.record_chat ? 'Excitement in voice chat.' : "Friends' voices are switched off under Recording."),
+            !c.record_chat, "Friends' voices are switched off under Recording."),
+          trigger('clip-game', 'clip_game', 'Game sound', 'A sudden loud or busy moment in the game.'),
+          trigger('clip-phrases', 'clip_phrases', 'Phrases', 'Things you say, like “clip that”. They work even with everything above switched off.')),
+        manual, manualWhy),
+        off(sens, manual, manualWhy)),
+      section('Hotkey', null,
+        row('Save the last 30 seconds', 'Works while a game is being recorded.', hotkeyButton('hk-save', 'save_hotkey'), 'hk-save')),
+      section('Learning', null,
+        row('What Clipper learned', 'Keeping a clip makes similar moments more likely, deleting makes them less likely, per game. Nothing leaves your PC.', learning(), 'reset-learning')),
+    ];
+  }
+
+  function phrasesPage() {
+    const c = cfg();
+    const unused = !c.auto_clip || !c.clip_phrases;
     const modelNote = store.kws.installed
       ? h('p', { class: 'callout ok' }, icon('check', 16), 'Voice model installed. Phrases are active when the recorder runs.')
       : h('p', { class: 'callout warn' }, icon('alert', 16),
         h('span', {}, "The voice model isn't installed, so phrases won't do anything yet. Everything else works. Put the model in ",
           h('code', { text: store.kws.dir }), '.'));
+    return [
+      section('Phrases', null,
+        unused ? h('p', { class: 'callout warn', id: 'phrases-off' }, icon('alert', 16), 'Phrases are switched off under Clipping, so none of these do anything right now.') : null,
+        h('div', { class: 'explain' },
+          h('div', {}, h('strong', { text: 'Heads-up' }), ' never clips on its own. After you say one, a single moderate moment in the next 90 seconds is enough, and the clip starts at the phrase.'),
+          h('div', {}, h('strong', { text: 'Clip it' }), ' saves a clip right away when you say it. From a friend in voice chat, it needs one moderate sound as well.')),
+        modelNote,
+        h('div', { class: 'row wide' }, phrases())),
+    ];
+  }
 
+  function appsPage() {
+    const always = cfg().record_when === 'always';
+    return [
+      section('Apps', always ? 'Only voice chat apps matter while recording is set to Always.' : null,
+        row('Voice chat apps', 'Always recorded as Chat. Use the program name, like discord.exe.', tagList('chat_apps', 'name.exe', 'chatapps'), 'chatapps'),
+        off(row('Treat as games', 'Programs Clipper should always treat as games, even if they are not in your library yet. Use the program name.', tagList('games', 'name.exe', 'gameapps'), 'gameapps'), always, alwaysWhy),
+        off(row('Never record', 'Clipper will ignore these programs.', tagList('ignored', 'name.exe', 'ignoreapps'), 'ignoreapps'), always, alwaysWhy)),
+    ];
+  }
+
+  function storagePage() {
+    return [
+      section('Storage', null,
+        row('Library size limit', 'Oldest low-scoring unreviewed clips go first when it fills. Kept clips are never removed. 0 means no limit.',
+          numberInput('cap', 'library_cap_gb', { min: 0, max: 10000, step: 1, unit: 'GB' }), 'cap'),
+        row('Keep clips automatically', 'New clips are kept without review. This does not teach Clipper anything. Kept clips are never removed automatically, so the library can grow past its limit.',
+          sw('autokeep', 'auto_keep'), 'autokeep'),
+        row('Delete unreviewed clips after', 'Kept clips stay. 0 means never.',
+          numberInput('exp', 'expire_days', { min: 0, max: 3650, step: 1, unit: 'days' }), 'exp')),
+    ];
+  }
+
+  function generalPage() {
+    return [
+      section('General', null,
+        row('Start with Windows', 'Clipper starts quietly in the tray when you sign in.', autostartSwitch('autostart'), 'autostart'),
+        row('Check for updates', 'Asks GitHub about once a day whether there is a new version.', sw('updates', 'check_updates', () => setTimeout(async () => { await refreshUpdate(); updater.draw(); }, 450)), 'updates'),
+        versionRow()),
+      section('Alerts', null,
+        row('Show a pop-up when a clip is saved', 'A warning that the disk is too full to clip shows either way.', sw('toast', 'toast'), 'toast'),
+        row('Play a sound when a clip is saved', null, sw('sound', 'sound'), 'sound')),
+      section('Advanced', null,
+        row('Developer mode', 'Logs what the detector sees (numbers only, no audio or video) so sensitivity can be tuned. Adds a hotkey to mark good moments.',
+          sw('dev', 'developer_mode', render), 'dev'),
+        cfg().developer_mode ? row('Mark a good moment', 'Press it right after something worth clipping, even if a clip was saved.', hotkeyButton('hk-mark', 'mark_hotkey'), 'hk-mark') : null),
+    ];
+  }
+
+  const BUILD = { recording: recordingPage, clipping: clippingPage, phrases: phrasesPage, apps: appsPage, storage: storagePage, general: generalPage };
+
+  function open(next) {
+    endCapture(false);
+    page = next;
+    render();
+    el.querySelector('.settings-pane').scrollTop = 0;
+    el.querySelector('.settings-tab.on').focus();
+  }
+
+  function render() {
+    if (!cfg()) return;
+    // Rebuilding must not lose the place or the focus of someone flipping switches.
+    const scroll = el.querySelector('.settings-pane')?.scrollTop ?? 0;
+    const focused = el.contains(document.activeElement) ? document.activeElement.id : '';
+    const title = PAGES.find(([id]) => id === page)[1];
     clear(el).append(
-      h('div', { class: 'settings-inner' },
+      h('nav', { class: 'settings-nav', 'aria-label': 'Settings sections' },
         h('h1', { text: 'Settings' }),
-        h('p', { class: 'saved-note', text: 'Changes save as you make them.' }),
-
-        section('General', null,
-          row('Start with Windows', 'Clipper starts quietly in the tray when you sign in.', autostartSwitch('autostart'), 'autostart'),
-          row('Check for updates', 'Asks GitHub about once a day whether there is a new version.', sw('updates', 'check_updates', () => setTimeout(async () => { await refreshUpdate(); updater.draw(); }, 450)), 'updates'),
-          versionRow()),
-
-        section('Moments', null,
-          h('div', { class: 'row wide' }, slider()),
-          row('Save moments automatically', 'Turn off to clip only with the hotkey.', sw('auto', 'auto_clip'), 'auto')),
-
-        section('Sound and alerts', null,
-          row('Listen to my microphone', 'Your reactions are the strongest sign of a good moment.', sw('mic', 'record_mic'), 'mic'),
-          row("Listen to friends' voices", 'Voice chat apps are recorded as their own track.', sw('chat', 'record_chat'), 'chat'),
-          row('Show a pop-up when a clip is saved', null, sw('toast', 'toast'), 'toast'),
-          row('Play a sound when a clip is saved', null, sw('sound', 'sound'), 'sound')),
-
-        section('Hotkeys', null,
-          row('Save the last 30 seconds', 'Works while a game is being recorded.', hotkeyButton('hk-save', 'save_hotkey'), 'hk-save')),
-
-        section('Phrases', null,
-          h('div', { class: 'explain' },
-            h('div', {}, h('strong', { text: 'Heads-up' }), ' never clips on its own. After you say one, a single moderate moment in the next 90 seconds is enough, and the clip starts at the phrase.'),
-            h('div', {}, h('strong', { text: 'Clip it' }), ' saves a clip right away when you say it. From a friend in voice chat, it needs one moderate sound as well.')),
-          modelNote,
-          h('div', { class: 'row wide' }, phrases())),
-
-        section('Storage', null,
-          row('Library size limit', 'Oldest low-scoring unreviewed clips go first when it fills. Kept clips are never removed. 0 means no limit.',
-            numberInput('cap', 'library_cap_gb', { min: 0, max: 10000, step: 1, unit: 'GB' }), 'cap'),
-          row('Keep clips automatically', 'New clips are kept without review. This does not teach Clipper anything. Kept clips are never removed automatically, so the library can grow past its limit.',
-            sw('autokeep', 'auto_keep'), 'autokeep'),
-          row('Delete unreviewed clips after', 'Kept clips stay. 0 means never.',
-            numberInput('exp', 'expire_days', { min: 0, max: 3650, step: 1, unit: 'days' }), 'exp')),
-
-        section('Recording', null,
-          row('When to record', WHEN_NOTE[c.record_when], whenSelect(), 'when'),
-          captureBox()),
-
-        section('Apps', alwaysOn ? 'Not used while recording is set to Always.' : null,
-          row('Voice chat apps', 'Always recorded as Chat. Use the program name, like discord.exe.', tagList('chat_apps', 'name.exe', 'chatapps'), 'chatapps'),
-          off(row('Treat as games', 'Programs Clipper should always treat as games, even if they are not in your library yet. Use the program name.', tagList('games', 'name.exe', 'gameapps'), 'gameapps')),
-          off(row('Never record', 'Clipper will ignore these programs.', tagList('ignored', 'name.exe', 'ignoreapps'), 'ignoreapps'))),
-
-        section('Learning', null,
-          row('What Clipper learned', 'Keeping a clip makes similar moments more likely, deleting makes them less likely, per game. Nothing leaves your PC.', learning(), 'reset-learning')),
-
-        h('details', { class: 'advanced' },
-          h('summary', {}, 'Advanced'),
-          h('div', { class: 'rows' },
-            row('Developer mode', 'Logs what the detector sees (numbers only, no audio or video) so sensitivity can be tuned. Adds a hotkey to mark good moments.',
-              sw('dev', 'developer_mode', render), 'dev'),
-            c.developer_mode ? row('Mark a good moment', 'Press it right after something worth clipping, even if a clip was saved.', hotkeyButton('hk-mark', 'mark_hotkey'), 'hk-mark') : null))));
+        PAGES.map(([id, name]) => h('button', {
+          class: `settings-tab${id === page ? ' on' : ''}`, type: 'button', 'data-page': id,
+          'aria-current': id === page ? 'page' : 'false', onclick: () => open(id),
+        }, name)),
+        h('p', { class: 'saved-note', text: 'Changes save as you make them.' })),
+      h('div', { class: 'settings-pane' },
+        h('div', { class: 'settings-inner', 'aria-label': title }, BUILD[page]())));
+    el.querySelector('.settings-pane').scrollTop = scroll;
+    if (focused) document.getElementById(focused)?.focus();
   }
 
   return {

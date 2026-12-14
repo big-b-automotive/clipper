@@ -64,6 +64,9 @@ The metadata is written after the mp4, so its presence means the clip is complet
 ## Clock
 All timestamps are `i64` microseconds from `clipper_core::clock::now_us()`, shared by every module in the recorder.
 
+## Full disk
+Below 500 MB free on the clips or temp drive the recorder stops capturing, says so in the status, tray and toast, and resumes by itself once half as much again is free.
+
 ## Data flow
     game window -> D3D11 capture -> 60 fps CFR -> NV12 -> MF H.264 -> SpillRing(video)
                                  \-> 4 fps small frame -> VideoFeat -\

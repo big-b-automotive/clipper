@@ -427,11 +427,10 @@ pub struct Progress {
 
 static UPDATING: AtomicBool = AtomicBool::new(false);
 
-/// Why an update must wait, in words for the user.
-pub fn busy_reason(state: &AppState, recording: bool) -> Option<&'static str> {
-    if recording {
-        return Some("Clipper is recording a game. Update when you're done playing.");
-    }
+/// Why an update must wait, in words for the user. Recording is deliberately not a reason:
+/// the installer asks the recorder to quit, which saves what is pending, and interrupting
+/// clipping is what anyone expects of an update.
+pub fn busy_reason(state: &AppState) -> Option<&'static str> {
     let jobs = state.jobs.lock().unwrap_or_else(|e| e.into_inner()).len();
     let trims = state
         .trims
@@ -1190,11 +1189,11 @@ mod tests {
             Mutex::new(vec![]),
             Mutex::new(vec![]),
         );
-        let busy = Mutex::new(Some("recording"));
+        let busy = Mutex::new(Some("an export"));
         let before = s.hits.load(Ordering::SeqCst);
         assert_eq!(
             install_env(&s, &busy, &launched, &steps, d.path(), newer_version()),
-            Err("recording".into())
+            Err("an export".into())
         );
         assert_eq!(
             s.hits.load(Ordering::SeqCst),

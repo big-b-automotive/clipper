@@ -518,12 +518,7 @@ pub async fn install_update(app: AppHandle, state: St<'_>, version: String) -> R
     let busy_state = state.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let base = update::Base::from_env();
-        let busy = || {
-            update::busy_reason(
-                &busy_state,
-                recorder::live().is_some_and(|s| s.recording.is_some()),
-            )
-        };
+        let busy = || update::busy_reason(&busy_state);
         let progress = |p: update::Progress| {
             let _ = app.emit(
                 "update-progress",

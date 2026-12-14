@@ -24,6 +24,26 @@ impl Default for Weights {
     }
 }
 
+/// Which things may start a clip. The hotkey is not one: it always works.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Triggers {
+    pub mic: bool,
+    pub chat: bool,
+    pub game: bool,
+    pub phrases: bool,
+}
+
+impl Default for Triggers {
+    fn default() -> Self {
+        Self {
+            mic: true,
+            chat: true,
+            game: true,
+            phrases: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     /// Keep this many microseconds buffered (arming raises it, expiry restores 60 s).
@@ -289,6 +309,7 @@ pub struct Detector {
     tu: Tuning,
     sensitivity: f32,
     weights: Weights,
+    triggers: Triggers,
     now: i64,
     first_t: Option<i64>,
     mic: Chan,
@@ -329,6 +350,7 @@ impl Detector {
             tu,
             sensitivity: fin(sensitivity, 0.5).clamp(0.0, 1.0),
             weights: clamp_weights(weights),
+            triggers: Triggers::default(),
             now: i64::MIN,
             first_t: None,
             mic: Chan::default(),
@@ -351,6 +373,27 @@ impl Detector {
     pub fn configure(&mut self, sensitivity: f32, weights: Weights) {
         self.sensitivity = fin(sensitivity, 0.5).clamp(0.0, 1.0);
         self.weights = clamp_weights(weights);
+    }
+
+    /// Apply the trigger switches without losing state.
+    pub fn set_triggers(&mut self, triggers: Triggers) {
+        self.triggers = triggers;
+        if !triggers.phrases {
+            self.armed = None;
+            self.events[Kind::Phrase.slot()] = None;
+        }
+    }
+
+    /// Whether this signal may start a clip on its own account. Visual change never does so
+    /// alone, so it needs no switch.
+    fn wants(&self, k: Kind) -> bool {
+        match k {
+            Kind::Mic => self.triggers.mic,
+            Kind::Chat => self.triggers.chat,
+            Kind::Game => self.triggers.game,
+            Kind::Phrase => self.triggers.phrases,
+            Kind::Visual => true,
+        }
     }
 
     pub fn push_frame(&mut self, f: &FeatureFrame) -> Vec<Action> {
@@ -438,6 +481,7 @@ impl Detector {
         self.tick();
         self.resolve_due(&mut out);
         match (hit.role, hit.track) {
+            _ if !self.triggers.phrases => {}
             (PhraseRole::HeadsUp, Track::Mic | Track::Chat) => {
                 if self.retention != self.tu.armed_retention {
                     // The ring only holds about 60 s now, so reach-back is limited to that.
@@ -590,15 +634,23 @@ impl Detector {
     /// Strong audio, or two different moderate signals close together; with a
     /// heads-up active, one moderate audio signal is enough.
     fn decide(&self, fresh: &[Kind], strong: &[(Kind, f32)]) -> Option<(f32, BTreeSet<Reason>)> {
+        // A spoken phrase asks for the sound that backs it up, whatever is switched off.
+        let asked = self.armed.is_some()
+            || self.events[Kind::Phrase.slot()]
+                .is_some_and(|(t, _)| self.now - t <= self.tu.pair_window);
+        let counts = |k: Kind| asked || self.wants(k);
+        let strong: Vec<(Kind, f32)> = strong.iter().copied().filter(|s| counts(s.0)).collect();
         if !strong.is_empty() {
             let score = strong.iter().map(|s| s.1).fold(0.0, f32::max);
             return Some((score, strong.iter().map(|s| s.0.reason()).collect()));
         }
+        let fresh: Vec<Kind> = fresh.iter().copied().filter(|&k| counts(k)).collect();
         if fresh.is_empty() {
             return None;
         }
         let recent: Vec<(Kind, f32)> = KINDS
             .iter()
+            .filter(|k| counts(**k))
             .filter_map(|k| {
                 self.events[k.slot()]
                     .filter(|(t, _)| self.now - t <= self.tu.pair_window)
@@ -917,6 +969,75 @@ mod tests {
             role,
             phrase: "x".into(),
         }
+    }
+
+    const PHRASES_ONLY: Triggers = Triggers {
+        mic: false,
+        chat: false,
+        game: false,
+        phrases: true,
+    };
+
+    #[test]
+    fn switched_off_signals_do_not_clip_but_phrases_still_do() {
+        let mut s = Sim::new();
+        s.det.set_triggers(PHRASES_ONLY);
+        s.run(60);
+        s.step(scream);
+        s.step(|f| {
+            scream(f);
+            moderate_game(f);
+        });
+        s.run(20);
+        assert_eq!(s.detected(), 0, "{:?}", s.log);
+
+        // After a heads-up, the same moment does count.
+        let actions = s
+            .det
+            .push_phrase(&phrase(s.t(), PhraseRole::HeadsUp, Track::Mic));
+        s.push(actions);
+        s.run(2);
+        s.step(scream);
+        s.run(20);
+        assert_eq!((s.detected(), s.saves().len()), (1, 1), "{:?}", s.log);
+
+        // And a spoken "clip that" clips without any.
+        let actions = s
+            .det
+            .push_phrase(&phrase(s.t(), PhraseRole::ClipIt, Track::Mic));
+        s.push(actions);
+        assert_eq!(s.detected(), 2);
+    }
+
+    #[test]
+    fn a_friends_clip_it_is_backed_up_by_a_switched_off_signal() {
+        let mut s = Sim::new();
+        s.det.set_triggers(PHRASES_ONLY);
+        s.run(60);
+        let actions = s
+            .det
+            .push_phrase(&phrase(s.t(), PhraseRole::ClipIt, Track::Chat));
+        s.push(actions);
+        s.step(moderate_game);
+        s.run(20);
+        assert_eq!(s.detected(), 1, "{:?}", s.log);
+    }
+
+    #[test]
+    fn with_phrases_off_nothing_spoken_counts() {
+        let mut s = Sim::new();
+        s.det.set_triggers(Triggers {
+            phrases: false,
+            ..Triggers::default()
+        });
+        s.run(60);
+        for role in [PhraseRole::ClipIt, PhraseRole::HeadsUp] {
+            let actions = s.det.push_phrase(&phrase(s.t(), role, Track::Mic));
+            assert!(actions.is_empty(), "{actions:?}");
+        }
+        s.step(scream);
+        s.run(20);
+        assert_eq!(s.detected(), 1, "the other triggers still work");
     }
 
     #[test]

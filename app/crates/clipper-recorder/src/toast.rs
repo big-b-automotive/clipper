@@ -204,9 +204,9 @@ pub fn words(kind: ToastKind) -> (&'static str, String) {
     match kind {
         ToastKind::Saved => ("Clip saved", "Nice. Clipped.".into()),
         ToastKind::LowDisk(b) => (
-            "Not enough disk space",
+            "Not clipping: disk full",
             if b < 1 << 30 {
-                format!("Only {} MB is free. Make some room.", b >> 20)
+                format!("Only {} MB free. Make some room.", b >> 20)
             } else {
                 format!(
                     "Only {:.1} GB is free. Make some room.",

@@ -1,4 +1,4 @@
-use crate::types::PhraseRole;
+use crate::{detector::Triggers, types::PhraseRole};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -6,7 +6,16 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     /// 0 = only the best, 1 = catch everything.
     pub sensitivity: f32,
+    /// Master switch for clips nobody pressed a key for; the `clip_*` switches sit under it.
     pub auto_clip: bool,
+    /// Clip on the user's own reactions.
+    pub clip_mic: bool,
+    /// Clip on friends' reactions in voice chat.
+    pub clip_chat: bool,
+    /// Clip on sudden game sound.
+    pub clip_game: bool,
+    /// Act on spoken phrases.
+    pub clip_phrases: bool,
     pub record_mic: bool,
     pub record_chat: bool,
     pub toast: bool,
@@ -80,6 +89,10 @@ impl Default for Config {
         Self {
             sensitivity: 0.5,
             auto_clip: true,
+            clip_mic: true,
+            clip_chat: true,
+            clip_game: true,
+            clip_phrases: true,
             record_mic: true,
             record_chat: true,
             toast: true,
@@ -135,11 +148,54 @@ impl Config {
             RecordWhen::Always => self.capture_always,
         }
     }
+    /// What the detector may clip on, with the master switch applied.
+    pub fn triggers(&self) -> Triggers {
+        let on = self.auto_clip;
+        Triggers {
+            mic: on && self.clip_mic,
+            chat: on && self.clip_chat,
+            game: on && self.clip_game,
+            phrases: on && self.clip_phrases,
+        }
+    }
+
     /// Defaults if missing or malformed.
     pub fn load() -> Self {
-        crate::paths::read_json(&crate::paths::config_file()).unwrap_or_default()
+        crate::paths::read_json(&crate::paths::config_file())
+            .and_then(Self::from_json)
+            .unwrap_or_default()
+    }
+
+    fn from_json(json: serde_json::Value) -> Option<Self> {
+        let before_triggers = json.get("clip_phrases").is_none();
+        let mut c: Self = serde_json::from_value(json).ok()?;
+        // Switching automatic clips off used to leave a spoken "clip that" working. Keep it
+        // that way: the same choice is now "only phrases".
+        if before_triggers && !c.auto_clip {
+            c.auto_clip = true;
+            (c.clip_mic, c.clip_chat, c.clip_game) = (false, false, false);
+        }
+        Some(c)
     }
     pub fn save(&self) -> anyhow::Result<()> {
         crate::paths::write_json(&crate::paths::config_file(), self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn old_configs_with_automatic_clips_off_keep_phrases_working() {
+        let c = Config::from_json(json!({"auto_clip": false})).unwrap();
+        let t = c.triggers();
+        assert!(t.phrases && !t.mic && !t.chat && !t.game);
+        // Once the switches exist, off means off.
+        let c = Config::from_json(json!({"auto_clip": false, "clip_phrases": true})).unwrap();
+        assert!(!c.triggers().phrases);
+        let c = Config::from_json(json!({"auto_clip": true})).unwrap();
+        assert_eq!(c.triggers(), Config::default().triggers());
     }
 }

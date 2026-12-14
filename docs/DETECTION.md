@@ -14,6 +14,9 @@ A `FeatureFrame` every 250 ms: loudness, spectral flux and voice likelihood for 
 
 Sensitivity (0-1) scales the thresholds.
 
+## Triggers
+One master switch (`auto_clip`) covers everything that clips without a key press. Under it, `clip_mic`, `clip_chat`, `clip_game` and `clip_phrases` choose what may. A switched-off signal cannot start or extend a clip, except when a phrase asks for it: after a heads-up, or to back up a friend's "clip that", every signal counts. The hotkey always works.
+
 ## Phrases
 A keyword spotter (sherpa-onnx, offline) listens to mic and chat.
 

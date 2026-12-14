@@ -41,8 +41,9 @@ const TICK: Duration = Duration::from_millis(250);
 const POLL: Duration = Duration::from_secs(1);
 const STATUS_EVERY: Duration = Duration::from_secs(2);
 const CLEANUP_EVERY: Duration = Duration::from_secs(3600);
-/// Below this, warn: a long clip needs several hundred MB of scratch space while it is saved.
-const MIN_FREE: u64 = 1 << 30;
+/// Below this there is no room to save a clip, which takes a couple of hundred MB of scratch
+/// and output, so nothing is recorded and the user is told.
+const MIN_FREE: u64 = 500 << 20;
 const VIDEO_BITRATE: u32 = 15_000_000;
 const SILENT: AudioFeat = AudioFeat {
     rms_db: -100.0,
@@ -234,10 +235,12 @@ impl Session {
                 Err(e) => tracing::warn!("developer log unavailable: {e}"),
             }
         }
+        let mut detector = Detector::new(ctx.cfg.sensitivity, weights);
+        detector.set_triggers(ctx.cfg.triggers());
         let mut rec = Rec {
             video: None,
             audio: None,
-            detector: Detector::new(ctx.cfg.sensitivity, weights),
+            detector,
             devlog,
             retention: clipper_core::ring::RAM_US,
             hwnd,
@@ -609,6 +612,42 @@ pub fn find_in_path(name: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBu
         .find(|p| p.is_file())
 }
 
+/// The least free space among the drives a save writes to.
+fn free_space() -> Option<u64> {
+    // Clips are assembled in the temp folder, which may be on another drive.
+    [paths::clips_dir(), paths::spill_dir()]
+        .iter()
+        .filter_map(|p| winutil::free_bytes(p))
+        .min()
+}
+
+/// `free` when it is too little to record. Once short, half as much again is needed to resume,
+/// so recording does not flap while temporary files come and go.
+fn disk_shortage(free: Option<u64>, min: u64, was_short: bool) -> Option<u64> {
+    let need = if was_short {
+        min.saturating_add(min / 2)
+    } else {
+        min
+    };
+    free.filter(|&f| f < need)
+}
+
+fn game_name(hwnd: isize, path: &Path) -> String {
+    let exe = path
+        .file_name()
+        .map_or_else(String::new, |f| f.to_string_lossy().to_lowercase());
+    let title = winutil::window_title(hwnd);
+    names::resolve(
+        &names::Probe {
+            exe: &exe,
+            path,
+            title: &title,
+            program_data: std::env::var_os("ProgramData").map(PathBuf::from),
+        },
+        || winutil::display_name(path),
+    )
+}
+
 fn mtime(p: &Path) -> Option<SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
@@ -694,6 +733,8 @@ struct Worker {
     /// The (when, what) the sessions were started under.
     mode: (RecordWhen, CaptureWhat),
     user_paused: bool,
+    /// Free bytes while there are too few to record; see `disk_shortage`.
+    disk_full: Option<u64>,
     started: Instant,
     test_save_done: bool,
     cfg_stamp: (Option<SystemTime>, Option<SystemTime>),
@@ -741,6 +782,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>, opts: Opts) {
         active_pid: None,
         mode: (w_cfg.record_when, w_cfg.capture()),
         user_paused: false,
+        disk_full: None,
         started: now,
         test_save_done: false,
         cfg_stamp: (mtime(&paths::config_file()), mtime(&paths::learned_file())),
@@ -992,17 +1034,7 @@ impl Worker {
         let proc = Some(winutil::Process::open(pid)?);
         let stem = path.file_stem()?.to_string_lossy().into_owned();
         let exe = path.file_name()?.to_string_lossy().to_lowercase();
-        let program_data = std::env::var_os("ProgramData").map(PathBuf::from);
-        let title = winutil::window_title(hwnd);
-        let name = names::resolve(
-            &names::Probe {
-                exe: &exe,
-                path: &path,
-                title: &title,
-                program_data,
-            },
-            || winutil::display_name(&path),
-        );
+        let name = game_name(hwnd, &path);
         let id = library::folder_name(&name);
         tracing::info!("game detected: {name} ({stem}, pid {pid}) -> {id}");
         icons::cache(id.clone(), exe.clone(), path.clone());
@@ -1073,7 +1105,27 @@ impl Worker {
         }
     }
 
+    /// Tells the user on screen that `game` is not being clipped. Shown even with the "clip
+    /// saved" pop-up switched off: this one says there will be none.
+    fn warn_disk_full(&self, free: u64, game: String, hwnd: isize) {
+        *self.ctx.shared.toast.lock() = Some(ToastReq {
+            kind: ToastKind::LowDisk(free),
+            game,
+            hwnd,
+        });
+        self.ctx.shared.post(WM_SHOW_TOAST);
+    }
+
     fn update_sessions(&mut self) {
+        let free = free_space();
+        let min = self.opts.min_free.unwrap_or(MIN_FREE);
+        let full = disk_shortage(free, min, self.disk_full.is_some());
+        let ran_out = full.is_some() && self.disk_full.is_none();
+        if full.is_some() != self.disk_full.is_some() {
+            tracing::warn!("disk full: {} (free: {free:?} bytes)", full.is_some());
+            self.ctx.status_dirty = true;
+        }
+        self.disk_full = full;
         let (when, what) = (self.ctx.cfg.record_when, self.ctx.cfg.capture());
         let desktop_all = when == RecordWhen::Always && what == CaptureWhat::Desktop;
         // A different mode means different recorders: end everything and start over.
@@ -1121,15 +1173,10 @@ impl Worker {
                 new = self.detect(h);
             }
         }
+        let detected = new.is_some();
         if let Some(s) = new {
-            if let Some(free) = self.low_disk() {
-                tracing::warn!("low disk space: {free} bytes");
-                *self.ctx.shared.toast.lock() = Some(ToastReq {
-                    kind: ToastKind::LowDisk(free),
-                    game: s.name.clone(),
-                    hwnd: s.hwnd,
-                });
-                self.ctx.shared.post(WM_SHOW_TOAST);
+            if let Some(free) = full {
+                self.warn_disk_full(free, s.name.clone(), s.hwnd);
             }
             self.sessions.push(s);
             self.ctx.status_dirty = true;
@@ -1143,6 +1190,14 @@ impl Worker {
         }
         if let Some(i) = focused {
             self.active_pid = Some(self.sessions[i].pid);
+            // The disk filled while a game was already running.
+            if ran_out
+                && !detected
+                && let Some(free) = full
+            {
+                let s = &self.sessions[i];
+                self.warn_disk_full(free, s.name.clone(), s.hwnd);
+            }
         }
         // The desktop is recorded whole, but a game on it still gets its own audio track so it
         // can be mixed and judged separately from everything else.
@@ -1161,10 +1216,16 @@ impl Worker {
             {
                 let proc = winutil::Process::open(pid);
                 self.sessions[i].set_audio_pid(&self.ctx, pid, proc);
+                // Recording the desktop, this is the moment a game is detected.
+                if let Some(free) = full
+                    && let Some(path) = winutil::image_path(pid)
+                {
+                    self.warn_disk_full(free, game_name(h, &path), h);
+                }
             }
         }
         for (i, s) in self.sessions.iter_mut().enumerate() {
-            let want = focused == Some(i) && !self.user_paused && !s.ended;
+            let want = focused == Some(i) && !self.user_paused && !s.ended && full.is_none();
             if want {
                 if let Some(h) = fg
                     && (s.pid == 0 || fg_pid == s.pid)
@@ -1226,6 +1287,7 @@ impl Worker {
             let pid = s.audio_pid;
             let Some(rec) = s.rec.as_mut() else { continue };
             rec.detector.configure(new.sensitivity, weights);
+            rec.detector.set_triggers(new.triggers());
             if rec.audio_key != key {
                 // Dropping first releases the mic before the new settings take effect.
                 rec.audio = None;
@@ -1244,17 +1306,6 @@ impl Worker {
         self.last_status = None;
     }
 
-    /// Free bytes, when there are too few to save clips safely.
-    fn low_disk(&self) -> Option<u64> {
-        let min = self.opts.min_free.unwrap_or(MIN_FREE);
-        // Clips are assembled in the temp folder, which may be on another drive.
-        [paths::clips_dir(), paths::spill_dir()]
-            .iter()
-            .filter_map(|p| winutil::free_bytes(p))
-            .min()
-            .filter(|&b| b < min)
-    }
-
     fn problems(&self) -> Option<String> {
         let mut p: Vec<String> = Vec::new();
         if !self.ffmpeg_ok {
@@ -1266,8 +1317,8 @@ impl Worker {
         if let Some(s) = &self.ctx.save_problem {
             p.push(s.clone());
         }
-        if self.sessions.iter().any(|s| !s.ended) && self.low_disk().is_some() {
-            p.push("Not enough disk space to save clips".into());
+        if self.disk_full.is_some() {
+            p.push("Not clipping: not enough disk space".into());
         }
         for r in self.sessions.iter().filter_map(|s| s.rec.as_ref()) {
             if r.video.is_none()
@@ -1287,8 +1338,8 @@ impl Worker {
     fn write_outputs(&mut self) {
         let active = self.sessions.iter().find(|s| s.rec.is_some());
         let background = match active {
-            Some(_) => None,
-            None => self.sessions.iter().rfind(|s| !s.ended),
+            None if self.disk_full.is_none() => self.sessions.iter().rfind(|s| !s.ended),
+            _ => None,
         }
         .map(|s| (s.name.clone(), s.id.clone()));
         let pending = self
@@ -1316,6 +1367,10 @@ impl Worker {
         }
         let (tip, icon) = match (&status.recording, self.user_paused) {
             (_, true) => ("Clipper - paused".to_string(), IconState::Paused),
+            _ if self.disk_full.is_some() => (
+                "Clipper - not clipping, not enough disk space".to_string(),
+                IconState::Paused,
+            ),
             (Some(g), _) => (format!("Clipper - recording {g}"), IconState::Recording),
             _ if status.background.is_some() => (
                 format!(
@@ -1351,5 +1406,20 @@ impl Worker {
                 ..Status::default()
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod disk_tests {
+    use super::disk_shortage;
+
+    #[test]
+    fn a_full_disk_stops_recording_until_there_is_clearly_room_again() {
+        assert_eq!(disk_shortage(Some(99), 100, false), Some(99));
+        assert_eq!(disk_shortage(Some(100), 100, false), None);
+        assert_eq!(disk_shortage(Some(149), 100, true), Some(149));
+        assert_eq!(disk_shortage(Some(150), 100, true), None);
+        // Unknown free space never stops a recording.
+        assert_eq!(disk_shortage(None, 100, true), None);
     }
 }

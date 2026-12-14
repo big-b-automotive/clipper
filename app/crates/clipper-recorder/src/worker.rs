@@ -24,6 +24,7 @@ use clipper_core::{
     types::{AudioFeat, ClipRequest, FeatureFrame, PhraseRole, Track, VideoFeat},
 };
 use clipper_video::{Target, VideoConfig, VideoRecorder};
+use clipper_win::screens;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -179,11 +180,27 @@ struct Ctx {
     own_pid: u32,
 }
 
-fn start_video(hwnd: isize, what: CaptureWhat) -> anyhow::Result<VideoRecorder> {
+const SCREEN_GONE: &str = "the screen chosen to record is not connected";
+
+/// The display "desktop" capture records. A chosen screen that is unplugged gives 0, which
+/// records nothing: another screen may hold what the choice was meant to keep out.
+fn screen_target(hwnd: isize, chosen: &str) -> Target {
+    Target::Monitor(if chosen.is_empty() {
+        winutil::monitor_of(hwnd)
+    } else {
+        screens::list()
+            .iter()
+            .find(|s| s.id == chosen)
+            .map_or(0, |s| s.handle)
+    })
+}
+
+fn start_video(hwnd: isize, what: CaptureWhat, screen: &str) -> anyhow::Result<VideoRecorder> {
     let target = match what {
         CaptureWhat::Window => Target::Window(hwnd),
-        CaptureWhat::Desktop => Target::Monitor(winutil::monitor_of(hwnd)),
+        CaptureWhat::Desktop => screen_target(hwnd, screen),
     };
+    anyhow::ensure!(target != Target::Monitor(0), SCREEN_GONE);
     VideoRecorder::start(VideoConfig {
         target,
         bitrate: VIDEO_BITRATE,
@@ -253,13 +270,13 @@ impl Session {
             next_tick: Instant::now() + TICK,
         };
         Self::start_audio_into(&mut rec, self.audio_pid, &ctx.cfg);
-        Self::start_video_into(&mut rec);
+        Self::start_video_into(&mut rec, &ctx.cfg.capture_screen);
         tracing::info!("recording {} (pid {})", self.name, self.pid);
         self.rec = Some(rec);
     }
 
-    fn start_video_into(rec: &mut Rec) {
-        match start_video(rec.hwnd, rec.what) {
+    fn start_video_into(rec: &mut Rec, screen: &str) {
+        match start_video(rec.hwnd, rec.what, screen) {
             Ok(v) => {
                 v.set_retention(rec.retention);
                 rec.video = Some(v);
@@ -515,6 +532,13 @@ impl Session {
             }
         }
 
+        // Follow the chosen screen: the setting may change, and so may its handle.
+        if rec.what == CaptureWhat::Desktop
+            && let Some(v) = &rec.video
+        {
+            v.set_target(screen_target(rec.hwnd, &ctx.cfg.capture_screen));
+        }
+
         if rec.video.as_ref().is_some_and(|v| v.failed().is_some()) {
             let err = rec.video.as_ref().and_then(|v| v.failed());
             tracing::warn!("video failed: {err:?}");
@@ -537,7 +561,7 @@ impl Session {
             {
                 rec.hwnd = fg;
             }
-            Self::start_video_into(rec);
+            Self::start_video_into(rec, &ctx.cfg.capture_screen);
         }
         if rec.audio.is_none() && rec.audio_retry.due() {
             Self::start_audio_into(rec, audio_pid, &ctx.cfg);
@@ -1295,6 +1319,15 @@ impl Worker {
         }
         if let Some(s) = &self.ctx.save_problem {
             p.push(s.clone());
+        }
+        let chosen = &self.ctx.cfg.capture_screen;
+        let desktop = self
+            .sessions
+            .iter()
+            .filter_map(|s| s.rec.as_ref())
+            .any(|r| r.what == CaptureWhat::Desktop && r.video.is_some());
+        if desktop && !chosen.is_empty() && !screens::list().iter().any(|s| &s.id == chosen) {
+            p.push("The screen chosen to record is not connected, so the picture is black".into());
         }
         if self.disk_full.is_some() {
             p.push("Not clipping: not enough disk space".into());

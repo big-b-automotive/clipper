@@ -70,6 +70,15 @@ await step('the recording page saves "Always"', async () => {
   await until(() => document.querySelectorAll('.row.off').length === 2, 'the app lists to grey out');
 });
 
+await step('desktop capture offers each screen and saves the choice', async () => {
+  await openPage('recording');
+  const tile = await until(() => $('[data-screen="screen-b"]'), 'the second screen');
+  if (!$('[data-screen=""]')) throw new Error('there is no automatic choice');
+  tile.click();
+  await until(() => window.__report.saved.some((c) => c.capture_screen === 'screen-b'), 'the choice to be saved');
+  if ($('[data-screen="screen-b"]').getAttribute('aria-pressed') !== 'true') throw new Error('the choice is not marked');
+});
+
 await step('opening a clip loads its three tracks', async () => {
   $('[data-view=library]').click();
   (await until(() => $('.card-open'), 'a clip card')).click();

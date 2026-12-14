@@ -22,6 +22,10 @@
     app_status: () => ({ running: true, recording: null, recording_id: null, paused: false, problem: null, phrases_active: false, background: null, background_id: null }),
     get_config: () => ({ config: JSON.parse(JSON.stringify(config)), kws_installed: true, kws_dir: 'models' }),
     set_config: ({ config: c }) => { Object.assign(config, c); report.saved.push(JSON.parse(JSON.stringify(c))); return c; },
+    list_screens: () => [
+      { id: 'screen-a', number: 1, width: 3840, height: 2160, primary: true, preview: null },
+      { id: 'screen-b', number: 2, width: 1920, height: 1080, primary: false, preview: null },
+    ],
     view_clip: () => { report.viewed = (report.viewed || 0) + 1; return null; },
     get_autostart: () => false,
     update_info: () => ({ current: 'test', latest: null, checked_unix: 0, enabled: false }),

@@ -530,6 +530,7 @@ name = "clipper-app"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "clipper-core",
  "clipper-win",
  "serde",

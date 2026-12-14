@@ -8,12 +8,14 @@ use crate::{
     recorder::{self, StatusDto},
     settings, trim, update,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use clipper_core::{
     config::Config,
     learning::Learned,
     library::{Clip, ClipMeta},
     paths,
 };
+use clipper_win::screens;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -102,6 +104,36 @@ pub fn set_config(state: St, config: Config) -> Res<Config> {
     let clean = settings::sanitize(config, &Config::load());
     clean.save().map_err(err)?;
     Ok(clean)
+}
+
+#[derive(Serialize)]
+pub struct ScreenDto {
+    id: String,
+    number: u32,
+    width: u32,
+    height: u32,
+    primary: bool,
+    /// A `data:` PNG of what it shows now.
+    preview: Option<String>,
+}
+
+/// The screens "desktop" capture can record. The pictures are only ever shown, never saved.
+#[tauri::command(async)]
+pub fn list_screens() -> Vec<ScreenDto> {
+    screens::list()
+        .into_iter()
+        .map(|s| ScreenDto {
+            preview: screens::preview_png(&s, 480)
+                .map(|png| format!("data:image/png;base64,{}", STANDARD.encode(png)))
+                .map_err(|e| tracing::warn!("screen preview: {e:#}"))
+                .ok(),
+            id: s.id,
+            number: s.number,
+            width: s.width,
+            height: s.height,
+            primary: s.primary,
+        })
+        .collect()
 }
 
 #[tauri::command]

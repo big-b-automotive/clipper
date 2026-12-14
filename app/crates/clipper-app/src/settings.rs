@@ -41,6 +41,10 @@ pub fn sanitize(mut c: Config, previous: &Config) -> Config {
     } else {
         previous.library_cap_gb
     };
+    // A device path, not typed text: only refuse what could not be one.
+    if c.capture_screen.len() > 512 || c.capture_screen.chars().any(char::is_control) {
+        c.capture_screen = previous.capture_screen.clone();
+    }
     c.save_hotkey = clean_hotkey(c.save_hotkey, previous.save_hotkey);
     c.mark_hotkey = clean_hotkey(c.mark_hotkey, previous.mark_hotkey);
     c.chat_apps = clean_list(&c.chat_apps);

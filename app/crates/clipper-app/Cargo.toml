@@ -13,6 +13,7 @@ path = "src/main.rs"
 clipper-core.workspace = true
 clipper-win.workspace = true
 anyhow.workspace = true
+base64 = "0.22"
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

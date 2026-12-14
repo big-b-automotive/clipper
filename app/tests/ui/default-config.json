@@ -16,6 +16,7 @@
   "capture_focused": "window",
   "capture_running": "window",
   "capture_always": "desktop",
+  "capture_screen": "",
   "save_hotkey": {
     "ctrl": true,
     "alt": false,

@@ -37,6 +37,9 @@ export function createSettings({ updater }) {
   let saveSeq = 0;
   // From the registry, not the config: another copy or the tray menu may have changed it.
   let autostart = false;
+  // Screens with a picture of each, taken when asked for. Null until then.
+  let screens = null;
+  let picturing = false;
   // Result of the last "Check now" in this visit: { text, error } or null while checking.
   let checked = { text: '', error: false };
   let checking = false;
@@ -279,6 +282,50 @@ export function createSettings({ updater }) {
     return sel.button;
   }
 
+  async function loadScreens() {
+    if (picturing) return;
+    picturing = true;
+    try {
+      screens = await api.listScreens();
+    } catch (e) {
+      screens = [];
+      toast(`Couldn't list your screens: ${e}`, { kind: 'error' });
+    }
+    picturing = false;
+    if (page === 'recording' && el.isConnected) render();
+  }
+
+  function pickScreen(id) {
+    cfg().capture_screen = id;
+    save();
+    render();
+  }
+
+  /** One button per screen, each with a picture of what it shows. */
+  function screenPicker() {
+    if (!screens) loadScreens();
+    const chosen = cfg().capture_screen;
+    const tile = (id, key, label, detail, preview) => h('button', {
+      class: 'screen-tile', type: 'button', id: `screen-${key}`, 'data-screen': id,
+      'aria-pressed': String(chosen === id), onclick: () => pickScreen(id),
+    },
+    h('span', { class: 'screen-shot' }, preview ? h('img', { src: preview, alt: '' }) : icon('film', 22)),
+    h('span', { class: 'screen-name', text: label }),
+    h('span', { class: 'screen-size', text: detail }));
+    const list = screens || [];
+    const gone = screens && chosen && !list.some((s) => s.id === chosen);
+    return h('div', { class: 'row wide' },
+      h('div', { class: 'screen-head' },
+        h('div', { class: 'row-text' },
+          h('span', { class: 'row-label', id: 'screen-label', text: 'Screen to record' }),
+          h('div', { class: 'row-desc', text: 'Automatic records the screen the game is on, or your main screen without a game.' })),
+        h('button', { class: 'btn small ghost', type: 'button', id: 'screen-refresh', onclick: loadScreens }, 'Refresh pictures')),
+      gone ? h('p', { class: 'callout warn' }, icon('alert', 16), 'The screen you chose is not connected, so the picture stays black until it is, or until you choose another.') : null,
+      h('div', { class: 'screen-pick', role: 'group', 'aria-labelledby': 'screen-label' },
+        tile('', 'auto', 'Automatic', 'Follows the game', null),
+        list.map((s) => tile(s.id, s.number, `Screen ${s.number}${s.primary ? ' (main)' : ''}`, `${s.width} × ${s.height}`, s.preview))));
+  }
+
   /** The capture choice for the selected "when", boxed under that name. */
   function captureBox() {
     const when = cfg().record_when;
@@ -295,7 +342,8 @@ export function createSettings({ updater }) {
       : 'Only the game, so nothing else on your screen is recorded.';
     return h('div', { class: 'mode-box', role: 'group', 'aria-labelledby': 'mode-box-title' },
       h('h3', { class: 'mode-box-title', id: 'mode-box-title', text: title }),
-      row('What to capture', desc, sel.button, 'capture'));
+      row('What to capture', desc, sel.button, 'capture'),
+      cfg()[key] === 'desktop' ? screenPicker() : null);
   }
 
   /** Greys a row out and makes it unusable while another setting makes it irrelevant. */
@@ -434,6 +482,7 @@ export function createSettings({ updater }) {
     async show() {
       try { await refreshConfig(); } catch (e) { toast(`Couldn't load settings: ${e}`, { kind: 'error' }); }
       autostart = await api.getAutostart().catch(() => false);
+      screens = null; // picture them afresh on each visit
       await refreshUpdate();
       render();
     },

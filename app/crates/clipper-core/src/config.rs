@@ -32,6 +32,9 @@ pub struct Config {
     pub capture_focused: CaptureWhat,
     pub capture_running: CaptureWhat,
     pub capture_always: CaptureWhat,
+    /// Which screen "desktop" capture records, by `clipper_win::screens::Screen::id`.
+    /// Empty: the screen the game is on, else the main one.
+    pub capture_screen: String,
     pub save_hotkey: Hotkey,
     pub mark_hotkey: Hotkey,
     pub phrases: Vec<Phrase>,
@@ -102,6 +105,7 @@ impl Default for Config {
             capture_focused: CaptureWhat::Window,
             capture_running: CaptureWhat::Window,
             capture_always: CaptureWhat::Desktop,
+            capture_screen: String::new(),
             // Alt+F9/F10 and Alt+Shift+F10 belong to NVIDIA's recorder.
             save_hotkey: Hotkey {
                 ctrl: true,

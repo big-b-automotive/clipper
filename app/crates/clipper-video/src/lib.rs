@@ -27,6 +27,7 @@ use std::{
 };
 use windows::Win32::{
     Foundation::{CloseHandle, HANDLE},
+    Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO},
     Media::MediaFoundation::{MF_VERSION, MFSTARTUP_FULL, MFShutdown, MFStartup},
     System::{
         Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
@@ -300,6 +301,8 @@ struct Pipeline {
     timer: Handle,
     /// Earliest time to look again for a target that is gone.
     retry_at: Instant,
+    /// What the live capture was started on, and that display's size at the time.
+    started: (Target, Option<(i32, i32)>),
 }
 
 /// Fit within 1920x1080, keep aspect, never upscale, even dimensions.
@@ -337,6 +340,21 @@ fn build_chain(
     Ok((scaler, views, sampler))
 }
 
+/// The display's resolution now. `None` for windows and displays that are gone.
+fn display_size(target: Target) -> Option<(i32, i32)> {
+    let Target::Monitor(m) = target else {
+        return None;
+    };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: sized out-param; an invalid handle only fails.
+    let ok = unsafe { GetMonitorInfoW(HMONITOR(m as *mut _), &mut info) }.as_bool();
+    let r = info.rcMonitor;
+    ok.then(|| (r.right - r.left, r.bottom - r.top))
+}
+
 /// A window we can expect frames from.
 fn window_usable(hwnd: isize) -> bool {
     let h = windows::Win32::Foundation::HWND(hwnd as *mut _);
@@ -349,6 +367,7 @@ impl Pipeline {
         let gpu = gpu::create_device().context("create device")?;
         let target = *w.ctl.target.lock();
         let cap = capture::Capture::start(&gpu, target).context("start capture")?;
+        tracing::info!("capturing {}x{}", cap.size.0, cap.size.1);
         // From here on `cap` must be stopped on error.
         let out = output_size(cap.size.0, cap.size.1);
         let built = (|| {
@@ -412,6 +431,7 @@ impl Pipeline {
             sampler,
             timer,
             retry_at: Instant::now(),
+            started: (target, display_size(target)),
         })
     }
 
@@ -425,13 +445,21 @@ impl Pipeline {
             Target::Monitor(_) => true,
         };
         if self.cap.is_live() {
-            if away || !usable || self.cap.lost.load(Ordering::Acquire) {
+            // Another screen was chosen, or this one changed resolution. The capture does not
+            // report the latter reliably, and would fill only a corner of the picture.
+            if (target, display_size(target)) != self.started {
+                tracing::info!("capture target changed; restarting it");
+                self.cap.pause(&self.gpu);
+                self.retry_at = Instant::now();
+            } else if away || !usable || self.cap.lost.load(Ordering::Acquire) {
                 self.cap.pause(&self.gpu);
                 *w.feat.lock() = VideoFeat::default();
                 self.retry_at = Instant::now() + RETRY_AFTER;
                 tracing::info!("capture target unavailable; recording black");
+                return;
+            } else {
+                return;
             }
-            return;
         }
         if away || !usable || Instant::now() < self.retry_at {
             return;
@@ -439,6 +467,7 @@ impl Pipeline {
         self.retry_at = Instant::now() + RETRY_AFTER;
         match self.cap.resume(&self.gpu, target) {
             Ok(capture::Resume::Live) => {
+                self.started = (target, display_size(target));
                 // Do not compare the first real frame with the black one.
                 match gpu::FeatureSampler::new(
                     &self.gpu,
@@ -451,11 +480,10 @@ impl Pipeline {
                 }
                 tracing::info!("capture target is back");
             }
-            Ok(capture::Resume::SizeChanged) => {
-                if let Err(e) = self.rebuild(w, target) {
-                    tracing::warn!("cannot follow the new size yet: {e:#}");
-                }
-            }
+            Ok(capture::Resume::SizeChanged) => match self.rebuild(w, target) {
+                Ok(()) => self.started = (target, display_size(target)),
+                Err(e) => tracing::warn!("cannot follow the new size yet: {e:#}"),
+            },
             Err(e) => tracing::debug!("capture target still unavailable: {e:#}"),
         }
     }

@@ -102,6 +102,20 @@ const fn color_space(
     D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: bits }
 }
 
+/// The largest centered `(x, y, width, height)` inside `out` with the shape of `src`,
+/// on even pixels as NV12 needs.
+fn letterbox(src: (u32, u32), out: (u32, u32)) -> (u32, u32, u32, u32) {
+    let (sw, sh) = (u64::from(src.0.max(1)), u64::from(src.1.max(1)));
+    let (ow, oh) = (u64::from(out.0), u64::from(out.1));
+    let (w, h) = if sw * oh >= sh * ow {
+        (ow, (sh * ow / sw).max(2))
+    } else {
+        ((sw * oh / sh).max(2), oh)
+    };
+    let even = |v: u64| (v as u32) & !1;
+    (even((ow - w) / 2), even((oh - h) / 2), even(w), even(h))
+}
+
 /// A video processor that scales (and optionally converts) one fixed input texture.
 pub struct Scaler {
     vctx: ID3D11VideoContext,
@@ -170,15 +184,40 @@ impl Scaler {
                 right: sw as i32,
                 bottom: sh as i32,
             };
-            let dst_rect = RECT {
+            let whole = RECT {
                 left: 0,
                 top: 0,
                 right: ow as i32,
                 bottom: oh as i32,
             };
+            // The video keeps its size when another screen or resolution takes over, so bars
+            // fill what the picture does not. Feature thumbnails are stretched instead.
+            let dst_rect = if nv12_out {
+                let (x, y, w, h) = letterbox((sw, sh), (ow, oh));
+                RECT {
+                    left: x as i32,
+                    top: y as i32,
+                    right: (x + w) as i32,
+                    bottom: (y + h) as i32,
+                }
+            } else {
+                whole
+            };
+            // Black, as RGBA.
+            let black = D3D11_VIDEO_COLOR {
+                Anonymous: D3D11_VIDEO_COLOR_0 {
+                    RGBA: D3D11_VIDEO_COLOR_RGBA {
+                        R: 0.0,
+                        G: 0.0,
+                        B: 0.0,
+                        A: 1.0,
+                    },
+                },
+            };
+            vctx.VideoProcessorSetOutputBackgroundColor(&vp, false, &black);
             vctx.VideoProcessorSetStreamSourceRect(&vp, 0, true, Some(&src_rect));
             vctx.VideoProcessorSetStreamDestRect(&vp, 0, true, Some(&dst_rect));
-            vctx.VideoProcessorSetOutputTargetRect(&vp, true, Some(&dst_rect));
+            vctx.VideoProcessorSetOutputTargetRect(&vp, true, Some(&whole));
             Ok(Self {
                 vctx,
                 vdev,
@@ -325,5 +364,17 @@ impl FeatureSampler {
         unsafe { gpu.context.Unmap(&self.staging, 0) };
         *self.out.lock() = self.extractor.update(&self.luma);
         self.pending = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::letterbox;
+
+    #[test]
+    fn keeps_the_shape_and_centers() {
+        assert_eq!(letterbox((3840, 2160), (1920, 1080)), (0, 0, 1920, 1080));
+        assert_eq!(letterbox((3440, 1440), (1920, 1080)), (0, 138, 1920, 802));
+        assert_eq!(letterbox((1080, 1920), (1920, 1080)), (656, 0, 606, 1080));
     }
 }

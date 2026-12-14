@@ -182,6 +182,7 @@ fn main() {
             commands::get_config,
             commands::set_config,
             commands::view_clip,
+            commands::list_screens,
             commands::delete_clip,
             commands::undo_delete,
             commands::rename_clip,

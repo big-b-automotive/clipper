@@ -20,11 +20,9 @@ pub struct Config {
     pub record_chat: bool,
     pub toast: bool,
     pub sound: bool,
+    /// 0 = no limit. Past it, the oldest clips nobody watched go to the Recycle Bin first.
     pub library_cap_gb: f32,
-    pub expire_days: u32,
     pub developer_mode: bool,
-    /// Save new clips as kept, without a review. Gives the learner no signal.
-    pub auto_keep: bool,
     /// The window asks GitHub about once a day whether a newer version exists.
     pub check_updates: bool,
     /// When recording is on.
@@ -97,10 +95,8 @@ impl Default for Config {
             record_chat: true,
             toast: true,
             sound: true,
-            library_cap_gb: 10.0,
-            expire_days: 7,
+            library_cap_gb: 0.0,
             developer_mode: false,
-            auto_keep: false,
             check_updates: true,
             record_when: RecordWhen::GameRunning,
             capture_focused: CaptureWhat::Window,
@@ -168,7 +164,13 @@ impl Config {
 
     fn from_json(json: serde_json::Value) -> Option<Self> {
         let before_triggers = json.get("clip_phrases").is_none();
+        // `expire_days` marks a config from when clips waited for approval. Its 10 GB limit was
+        // the default rather than a choice, and there is no longer a default limit.
+        let before_viewing = json.get("expire_days").is_some();
         let mut c: Self = serde_json::from_value(json).ok()?;
+        if before_viewing && c.library_cap_gb == 10.0 {
+            c.library_cap_gb = 0.0;
+        }
         // Switching automatic clips off used to leave a spoken "clip that" working. Keep it
         // that way: the same choice is now "only phrases".
         if before_triggers && !c.auto_clip {
@@ -186,6 +188,16 @@ impl Config {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_old_default_size_limit_is_dropped_but_a_chosen_one_stays() {
+        let cap = |j| Config::from_json(j).unwrap().library_cap_gb;
+        assert_eq!(cap(json!({"expire_days": 7, "library_cap_gb": 10.0})), 0.0);
+        assert_eq!(cap(json!({"expire_days": 7, "library_cap_gb": 25.0})), 25.0);
+        // Chosen after approval went away.
+        assert_eq!(cap(json!({"library_cap_gb": 10.0})), 10.0);
+        assert_eq!(cap(json!({})), 0.0);
+    }
 
     #[test]
     fn old_configs_with_automatic_clips_off_keep_phrases_working() {

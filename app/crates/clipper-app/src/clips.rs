@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result, bail};
 use clipper_core::{
-    library::{self, Clip, ClipMeta, Review},
+    library::{self, Clip, ClipMeta},
     paths,
     status::{PendingClip, Status},
     types::Reason,
@@ -25,9 +25,8 @@ pub struct ClipDto {
     pub duration_s: f32,
     pub score: f32,
     pub reasons: Vec<Reason>,
-    pub review: Review,
+    pub viewed: bool,
     pub title: Option<String>,
-    pub auto_kept: bool,
     pub bytes: u64,
 }
 
@@ -52,7 +51,6 @@ pub struct Listing {
     pub games: Vec<GameDto>,
     pub used_bytes: u64,
     pub cap_bytes: u64,
-    pub unreviewed: usize,
 }
 
 impl From<&Clip> for ClipDto {
@@ -65,9 +63,8 @@ impl From<&Clip> for ClipDto {
             duration_s: c.meta.duration_s,
             score: c.meta.score,
             reasons: c.meta.reasons.clone(),
-            review: c.meta.review,
+            viewed: c.meta.viewed,
             title: c.meta.title.clone(),
-            auto_kept: c.meta.auto_kept,
             bytes: c.bytes,
         }
     }
@@ -116,10 +113,6 @@ pub fn listing(
     };
     Listing {
         used_bytes: all.iter().map(|c| c.bytes).sum(),
-        unreviewed: visible
-            .iter()
-            .filter(|c| c.meta.review == Review::Unreviewed)
-            .count(),
         pending,
         clips: visible.iter().map(|c| ClipDto::from(*c)).collect(),
         games,
@@ -146,34 +139,24 @@ pub fn pending_thumbnail(id: &str) -> Option<PathBuf> {
 
 /// Re-read the sidecar so a concurrent recorder update is not overwritten with stale data.
 fn update_sidecar(clip: &Clip, edit: impl FnOnce(&mut ClipMeta)) -> Result<ClipMeta> {
-    let mut meta: ClipMeta =
-        paths::read_json(&clip.sidecar()).context("clip metadata is missing or unreadable")?;
+    let mut meta =
+        ClipMeta::read(&clip.sidecar()).context("clip metadata is missing or unreadable")?;
     edit(&mut meta);
     paths::write_json(&clip.sidecar(), &meta)?;
     Ok(meta)
 }
 
-/// Returns the metadata as it was before, so the caller can decide about learning.
-pub fn mark_kept(clip: &Clip) -> Result<ClipMeta> {
-    let before: ClipMeta =
-        paths::read_json(&clip.sidecar()).context("clip metadata is missing or unreadable")?;
-    if before.review != Review::Kept {
-        update_sidecar(clip, |m| m.review = Review::Kept)?;
-    }
-    Ok(before)
+/// True the first time, so a clip teaches the learner once however often it is watched.
+pub fn mark_viewed(clip: &Clip) -> Result<bool> {
+    let mut first = false;
+    update_sidecar(clip, |m| first = !std::mem::replace(&mut m.viewed, true))?;
+    Ok(first)
 }
 
 /// After a trim (or its undo) the sidecar must say how long the file is.
 pub fn set_duration(clip: &Clip, duration_s: f32) -> Result<()> {
     update_sidecar(clip, |m| m.duration_s = duration_s)?;
     Ok(())
-}
-
-/// Does deleting this clip tell the learner "not interesting"? Yes when the user never
-/// judged it: unreviewed, or kept only by the keep-everything setting. A clip the user
-/// kept on purpose says nothing.
-pub fn delete_is_negative(meta: &ClipMeta) -> bool {
-    meta.review == Review::Unreviewed || meta.auto_kept
 }
 
 pub fn clean_title(raw: &str) -> Option<String> {
@@ -196,7 +179,7 @@ pub mod test_util {
     use super::*;
     use std::fs;
 
-    pub fn meta(game: &str, id: &str, created: u64, review: Review) -> ClipMeta {
+    pub fn meta(game: &str, id: &str, created: u64, viewed: bool) -> ClipMeta {
         ClipMeta {
             id: id.into(),
             game_id: game.into(),
@@ -205,9 +188,8 @@ pub mod test_util {
             duration_s: 20.0,
             score: 0.5,
             reasons: vec![Reason::Mic],
-            review,
+            viewed,
             title: None,
-            auto_kept: false,
         }
     }
 
@@ -231,7 +213,7 @@ mod tests {
     #[test]
     fn find_only_matches_scanned_clips() {
         let d = tempfile::tempdir().unwrap();
-        write_clip(d.path(), &meta("a", "1", 10, Review::Unreviewed), 4);
+        write_clip(d.path(), &meta("a", "1", 10, false), 4);
         assert!(find(d.path(), d.path(), "a", "1").is_some());
         assert!(find(d.path(), d.path(), "a", "..\\1").is_none());
         assert!(find(d.path(), d.path(), "b", "1").is_none());
@@ -241,14 +223,13 @@ mod tests {
     #[test]
     fn listing_hides_pending_and_counts() {
         let d = tempfile::tempdir().unwrap();
-        write_clip(d.path(), &meta("a", "1", 10, Review::Unreviewed), 100);
-        write_clip(d.path(), &meta("b", "2", 20, Review::Kept), 100);
+        write_clip(d.path(), &meta("a", "1", 10, false), 100);
+        write_clip(d.path(), &meta("b", "2", 20, true), 100);
         let mut hidden = HashSet::new();
         hidden.insert(("a".to_string(), "1".to_string()));
         let l = listing(d.path(), d.path(), None, &hidden, 1.0);
         assert_eq!(l.clips.len(), 1);
         assert_eq!(l.games.len(), 1);
-        assert_eq!(l.unreviewed, 0);
         assert!(l.used_bytes >= 200);
         assert_eq!(l.cap_bytes, 1 << 30);
     }
@@ -256,7 +237,7 @@ mod tests {
     #[test]
     fn pending_clips_show_until_the_real_one_exists() {
         let d = tempfile::tempdir().unwrap();
-        write_clip(d.path(), &meta("a", "1", 10, Review::Unreviewed), 4);
+        write_clip(d.path(), &meta("a", "1", 10, false), 4);
         let p = |id: &str| PendingClip {
             id: id.into(),
             game_id: "a".into(),
@@ -273,23 +254,9 @@ mod tests {
     }
 
     #[test]
-    fn only_unjudged_clips_teach_on_delete() {
-        use clipper_core::learning::Learned;
-        let mut m = meta("a", "1", 1, Review::Unreviewed);
-        assert!(delete_is_negative(&m));
-        m.review = Review::Kept;
-        assert!(!delete_is_negative(&m), "kept on purpose");
-        m.auto_kept = true;
-        assert!(delete_is_negative(&m), "kept by the setting");
-        let mut l = Learned::default();
-        l.feedback(&m, !delete_is_negative(&m));
-        assert!(l.weights("a").mic < 1.0);
-    }
-
-    #[test]
     fn set_duration_rewrites_the_sidecar() {
         let d = tempfile::tempdir().unwrap();
-        write_clip(d.path(), &meta("a", "1", 10, Review::Kept), 4);
+        write_clip(d.path(), &meta("a", "1", 10, true), 4);
         let clip = find(d.path(), d.path(), "a", "1").unwrap();
         set_duration(&clip, 3.5).unwrap();
         assert_eq!(
@@ -299,18 +266,17 @@ mod tests {
     }
 
     #[test]
-    fn keep_and_rename_update_sidecar() {
+    fn viewing_and_renaming_update_the_sidecar() {
         let d = tempfile::tempdir().unwrap();
-        write_clip(d.path(), &meta("a", "1", 10, Review::Unreviewed), 4);
+        write_clip(d.path(), &meta("a", "1", 10, false), 4);
         let clip = find(d.path(), d.path(), "a", "1").unwrap();
-        let before = mark_kept(&clip).unwrap();
-        assert_eq!(before.review, Review::Unreviewed);
+        assert!(mark_viewed(&clip).unwrap());
         set_title(&clip, "  Ace on B \u{7} ").unwrap();
         let again = find(d.path(), d.path(), "a", "1").unwrap();
-        assert_eq!(again.meta.review, Review::Kept);
+        assert!(again.meta.viewed);
         assert_eq!(again.meta.title.as_deref(), Some("Ace on B"));
-        // Second keep reports it was already kept, so no double feedback.
-        assert_eq!(mark_kept(&again).unwrap().review, Review::Kept);
+        // Watching again reports nothing new, so no double feedback.
+        assert!(!mark_viewed(&again).unwrap());
         set_title(&again, "   ").unwrap();
         assert_eq!(find(d.path(), d.path(), "a", "1").unwrap().meta.title, None);
     }

@@ -3,7 +3,7 @@
 
 use anyhow::{Context, bail};
 use clipper_core::{
-    library::{self, Clip, ClipMeta, Review},
+    library::{self, Clip, ClipMeta},
     paths,
     ring::Chunk,
     tracks,
@@ -43,8 +43,6 @@ pub struct SaveJob {
     pub video: Vec<Chunk>,
     /// Indexed like `TRACK_ORDER`. May be empty when audio is unavailable: silence is used.
     pub audio: [Vec<u8>; 4],
-    /// Save as kept (the "keep everything" setting).
-    pub auto_keep: bool,
 }
 
 pub type SaveResult = Result<ClipMeta, String>;
@@ -415,13 +413,8 @@ fn run_job(ffmpeg: &Path, job: SaveJob) -> anyhow::Result<ClipMeta> {
         duration_s,
         score: job.req.score,
         reasons: job.req.reasons,
-        review: if job.auto_keep {
-            Review::Kept
-        } else {
-            Review::Unreviewed
-        },
+        viewed: false,
         title: None,
-        auto_kept: job.auto_keep,
     };
     // Written last: its presence is what tells readers the clip is complete.
     if let Err(e) = paths::write_json(&sidecar, &meta) {

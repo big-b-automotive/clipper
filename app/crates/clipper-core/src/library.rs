@@ -6,14 +6,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Review {
-    #[default]
-    Unreviewed,
-    Kept,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ClipMeta {
     /// Sortable and filename-safe, e.g. `20261210-213005-123`.
@@ -25,13 +17,23 @@ pub struct ClipMeta {
     pub duration_s: f32,
     pub score: f32,
     pub reasons: Vec<Reason>,
+    /// The user has watched it. The learner counts that in the clip's favor.
     #[serde(default)]
-    pub review: Review,
+    pub viewed: bool,
     #[serde(default)]
     pub title: Option<String>,
-    /// Kept by the "keep everything" setting, not by the user. Says nothing about taste.
-    #[serde(default)]
-    pub auto_kept: bool,
+}
+
+impl ClipMeta {
+    /// Reads a sidecar. One from when clips had to be approved says `review` instead of
+    /// `viewed`, and a clip the user kept on purpose has been seen.
+    pub fn read(sidecar: &Path) -> Option<Self> {
+        let json: serde_json::Value = crate::paths::read_json(sidecar)?;
+        let kept = json["review"] == "kept" && json["auto_kept"] != true;
+        let mut meta: Self = serde_json::from_value(json).ok()?;
+        meta.viewed |= kept;
+        Some(meta)
+    }
 }
 
 const RESERVED: [&str; 4] = ["con", "prn", "aux", "nul"];
@@ -140,7 +142,7 @@ pub fn scan(root: &Path, meta_root: &Path) -> Vec<Clip> {
 }
 
 fn load(dir: &Path, meta_dir: &Path, sidecar: &Path) -> Option<Clip> {
-    let meta: ClipMeta = crate::paths::read_json(sidecar)?;
+    let meta = ClipMeta::read(sidecar)?;
     // A sidecar whose name disagrees with its id would make `Clip` paths point elsewhere.
     if sidecar.file_stem()?.to_str()? != meta.id {
         return None;
@@ -283,7 +285,7 @@ fn migrate(root: &Path, meta_root: &Path, clip: &Clip, want: &str) -> bool {
     let (new_dir, new_meta_dir) = (root.join(want), meta_root.join(want));
     // On a case-insensitive disk "hades" and "Hades" are one folder: only the id changes.
     if same_folder(&clip.dir, &new_dir) && same_folder(&clip.meta_dir, &new_meta_dir) {
-        return crate::paths::read_json::<ClipMeta>(&clip.sidecar()).is_some_and(|mut m| {
+        return ClipMeta::read(&clip.sidecar()).is_some_and(|mut m| {
             m.game_id = want.to_string();
             crate::paths::write_json(&clip.sidecar(), &m).is_ok()
         });
@@ -318,7 +320,7 @@ fn migrate(root: &Path, meta_root: &Path, clip: &Clip, want: &str) -> bool {
     }
     // Best effort: the thumbnail of a very old clip is not worth blocking on.
     let _ = std::fs::rename(clip.legacy_thumbnail(), &new_jpg);
-    if let Some(mut latest) = crate::paths::read_json::<ClipMeta>(&clip.sidecar()) {
+    if let Some(mut latest) = ClipMeta::read(&clip.sidecar()) {
         latest.game_id = want.to_string();
         let _ = crate::paths::write_json(&new_sidecar, &latest);
     }
@@ -458,59 +460,34 @@ fn atom<'a>(mut b: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
 
 const DAY_S: u64 = 86_400;
 
-/// Unreviewed clips to remove under the expiry and size rules. Pure; never returns kept clips.
-/// A non-positive `expire_days` or `library_cap_gb` disables that rule rather than deleting everything.
+/// Clips to remove to get back under the size limit, in order: the oldest nobody watched,
+/// then the oldest watched ones, and clips of the last day that are still to be watched only
+/// when nothing else is left, or a full library would swallow each new clip as it arrived.
+/// Pure. A non-positive `library_cap_gb` means no limit.
 pub fn plan_cleanup(clips: &[Clip], config: &Config, now_unix: u64) -> Vec<Clip> {
-    let unreviewed = |c: &&Clip| c.meta.review == Review::Unreviewed;
-    let mut remove: Vec<Clip> = Vec::new();
-    let mut total: u64 = clips.iter().map(|c| c.bytes).sum();
-
-    let mut rest: Vec<&Clip> = Vec::new();
-    for c in clips.iter().filter(unreviewed) {
-        let age = now_unix.saturating_sub(c.meta.created_unix);
-        if config.expire_days > 0 && age >= u64::from(config.expire_days) * DAY_S {
-            total = total.saturating_sub(c.bytes);
-            remove.push(c.clone());
-        } else {
-            rest.push(c);
-        }
+    if config.library_cap_gb.is_nan() || config.library_cap_gb <= 0.0 {
+        return Vec::new();
     }
-
-    if config.library_cap_gb > 0.0 {
-        let cap = (f64::from(config.library_cap_gb) * (1u64 << 30) as f64) as u64;
-        // Lowest score first; older first among equals.
-        rest.sort_by(|a, b| {
-            a.meta
-                .score
-                .total_cmp(&b.meta.score)
-                .then(a.meta.created_unix.cmp(&b.meta.created_unix))
-        });
-        for c in rest {
-            if total <= cap {
-                break;
-            }
-            total = total.saturating_sub(c.bytes);
-            remove.push(c.clone());
+    let cap = (f64::from(config.library_cap_gb) * (1u64 << 30) as f64) as u64;
+    let mut total: u64 = clips.iter().map(|c| c.bytes).sum();
+    let mut order: Vec<&Clip> = clips.iter().collect();
+    order.sort_by_key(|c| {
+        let rank = match c.meta.viewed {
+            true => 1,
+            false if now_unix.saturating_sub(c.meta.created_unix) < DAY_S => 2,
+            false => 0,
+        };
+        (rank, c.meta.created_unix)
+    });
+    let mut remove = Vec::new();
+    for c in order {
+        if total <= cap {
+            break;
         }
+        total = total.saturating_sub(c.bytes);
+        remove.push(c.clone());
     }
     remove
-}
-
-/// Permanently remove a clip's files. Cleanup only; user deletes go to the Recycle Bin.
-pub fn remove(clip: &Clip) -> std::io::Result<()> {
-    // Sidecar first: its absence marks the clip incomplete for readers mid-removal.
-    let mut first_err = None;
-    let orig = clip.dir.join(format!("{}.mp4.orig", clip.meta.id));
-    for path in [clip.sidecar(), clip.video(), clip.legacy_thumbnail(), orig] {
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                first_err.get_or_insert(e);
-            }
-        }
-    }
-    first_err.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
@@ -518,7 +495,7 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn meta(id: &str, created: u64, score: f32, review: Review) -> ClipMeta {
+    fn meta(id: &str, created: u64, score: f32, viewed: bool) -> ClipMeta {
         ClipMeta {
             id: id.into(),
             game_id: "game".into(),
@@ -527,9 +504,8 @@ mod tests {
             duration_s: 20.0,
             score,
             reasons: vec![Reason::Mic],
-            review,
+            viewed,
             title: None,
-            auto_kept: false,
         }
     }
 
@@ -558,8 +534,8 @@ mod tests {
     fn tidy_drops_metadata_of_deleted_videos_only() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
-        write_clip(root, &meta("a", 1, 0.5, Review::Unreviewed), 4);
-        write_clip(root, &meta("b", 1, 0.5, Review::Kept), 4);
+        write_clip(root, &meta("a", 1, 0.5, false), 4);
+        write_clip(root, &meta("b", 1, 0.5, true), 4);
         fs::remove_file(root.join("clips/game/a.mp4")).unwrap();
         tidy(root);
         assert!(!root.join("meta/game/a.json").exists());
@@ -579,7 +555,7 @@ mod tests {
     fn tidy_moves_old_sidecars_and_leaves_foreign_files() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
-        write_clip(root, &meta("a", 1, 0.5, Review::Kept), 4);
+        write_clip(root, &meta("a", 1, 0.5, true), 4);
         fs::rename(
             root.join("meta/game/a.json"),
             root.join("clips/game/a.json"),
@@ -588,7 +564,7 @@ mod tests {
         fs::write(root.join("clips/game/notes.json"), b"{}").unwrap();
         assert!(scan(root).is_empty());
         tidy(root);
-        assert_eq!(scan(root)[0].meta.review, Review::Kept);
+        assert!(scan(root)[0].meta.viewed);
         assert!(!root.join("clips/game/a.json").exists());
         assert!(root.join("clips/game/notes.json").exists());
     }
@@ -741,9 +717,9 @@ mod tests {
         assert_eq!(probe(&p).map(|i| i.video), Some(0));
     }
 
-    fn fake(id: &str, created: u64, score: f32, review: Review, bytes: u64) -> Clip {
+    fn fake(id: &str, created: u64, score: f32, viewed: bool, bytes: u64) -> Clip {
         Clip {
-            meta: meta(id, created, score, review),
+            meta: meta(id, created, score, viewed),
             dir: PathBuf::from("x"),
             meta_dir: PathBuf::from("x"),
             bytes,
@@ -754,20 +730,20 @@ mod tests {
     fn scan_skips_incomplete_and_malformed() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        write_clip(root, &meta("a", 100, 0.5, Review::Unreviewed), 10);
-        write_clip(root, &meta("b", 200, 0.5, Review::Kept), 10);
+        write_clip(root, &meta("a", 100, 0.5, false), 10);
+        write_clip(root, &meta("b", 200, 0.5, true), 10);
         // Sidecar without video, garbage sidecar, mismatched id, stray file.
         let g = root.join("meta/game");
         fs::write(
             g.join("c.json"),
-            serde_json::to_vec(&meta("c", 1, 0.0, Review::Kept)).unwrap(),
+            serde_json::to_vec(&meta("c", 1, 0.0, true)).unwrap(),
         )
         .unwrap();
         fs::write(g.join("d.json"), b"{not json").unwrap();
         fs::write(root.join("clips/game/e.mp4"), b"x").unwrap();
         fs::write(
             g.join("f.json"),
-            serde_json::to_vec(&meta("zzz", 1, 0.0, Review::Kept)).unwrap(),
+            serde_json::to_vec(&meta("zzz", 1, 0.0, true)).unwrap(),
         )
         .unwrap();
         fs::write(root.join("meta/stray.json"), b"{}").unwrap();
@@ -779,70 +755,58 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_expires_only_unreviewed() {
-        let day = DAY_S;
-        let clips = [
-            fake("old", 0, 0.9, Review::Unreviewed, 1),
-            fake("old_kept", 0, 0.1, Review::Kept, 1),
-            fake("new", 9 * day, 0.1, Review::Unreviewed, 1),
-        ];
-        let cfg = Config::default(); // 7 days
-        let plan = plan_cleanup(&clips, &cfg, 10 * day);
-        let ids: Vec<_> = plan.iter().map(|c| c.meta.id.as_str()).collect();
-        assert_eq!(ids, ["old"]);
+    fn no_limit_removes_nothing() {
+        let clips = [fake("a", 0, 0.1, false, 100 << 30)];
+        assert!(plan_cleanup(&clips, &Config::default(), 100 * DAY_S).is_empty());
     }
 
     #[test]
-    fn cleanup_cap_removes_lowest_score_and_never_kept() {
+    fn the_limit_takes_old_unwatched_then_watched_then_new() {
         let gb = 1u64 << 30;
+        let now = 10 * DAY_S;
         let clips = [
-            fake("kept", 1, 0.0, Review::Kept, 6 * gb),
-            fake("low", 1, 0.2, Review::Unreviewed, 3 * gb),
-            fake("high", 1, 0.9, Review::Unreviewed, 3 * gb),
-            fake("mid", 1, 0.5, Review::Unreviewed, 3 * gb),
+            fake("new", now - 60, 0.1, false, 3 * gb),
+            fake("watched", 0, 0.1, true, 3 * gb),
+            fake("old", 2 * DAY_S, 0.9, false, 3 * gb),
+            fake("older", DAY_S, 0.9, false, 3 * gb),
         ];
-        let cfg = Config::default(); // 10 GB, total 15
-        let plan = plan_cleanup(&clips, &cfg, 2);
-        let ids: Vec<_> = plan.iter().map(|c| c.meta.id.as_str()).collect();
-        assert_eq!(ids, ["low", "mid"]);
-
-        // Even when kept clips alone exceed the cap, they stay.
-        let only_kept = [fake("k", 1, 0.0, Review::Kept, 20 * gb)];
-        assert!(plan_cleanup(&only_kept, &cfg, 2).is_empty());
+        let ids = |cap| {
+            let cfg = Config {
+                library_cap_gb: cap,
+                ..Config::default()
+            };
+            plan_cleanup(&clips, &cfg, now)
+                .iter()
+                .map(|c| c.meta.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(10.0), ["older"]);
+        assert_eq!(ids(4.0), ["older", "old", "watched"]);
+        assert!(ids(12.0).is_empty());
     }
 
     #[test]
-    fn cleanup_counts_expired_before_cap() {
-        let gb = 1u64 << 30;
-        let day = DAY_S;
-        let clips = [
-            fake("expired", 0, 0.9, Review::Unreviewed, 8 * gb),
-            fake("fresh", 20 * day, 0.1, Review::Unreviewed, 4 * gb),
-        ];
-        let plan = plan_cleanup(&clips, &Config::default(), 20 * day);
-        let ids: Vec<_> = plan.iter().map(|c| c.meta.id.as_str()).collect();
-        assert_eq!(ids, ["expired"]);
-    }
-
-    #[test]
-    fn remove_deletes_files_and_tolerates_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let m = meta("a", 1, 0.5, Review::Unreviewed);
-        write_clip(dir.path(), &m, 4);
-        let clip = scan(dir.path()).remove(0);
-        fs::write(clip.legacy_thumbnail(), b"jpg").unwrap();
-        remove(&clip).unwrap();
-        assert!(
-            !clip.video().exists() && !clip.sidecar().exists() && !clip.legacy_thumbnail().exists()
-        );
-        remove(&clip).unwrap();
+    fn an_old_kept_clip_counts_as_watched() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.json");
+        let read = |extra: &str| {
+            let json = format!(
+                r#"{{"id":"a","game_id":"g","game_name":"g","created_unix":1,"duration_s":2.0,"score":0.5,"reasons":[]{extra}}}"#
+            );
+            fs::write(&p, json).unwrap();
+            ClipMeta::read(&p).unwrap().viewed
+        };
+        assert!(read(r#","review":"kept""#));
+        assert!(!read(r#","review":"kept","auto_kept":true"#));
+        assert!(!read(r#","review":"unreviewed""#));
+        assert!(!read(""));
     }
 
     fn named(id: &str, game_id: &str, name: &str) -> ClipMeta {
         ClipMeta {
             game_id: game_id.into(),
             game_name: name.into(),
-            ..meta(id, 1, 0.5, Review::Kept)
+            ..meta(id, 1, 0.5, true)
         }
     }
 
@@ -936,14 +900,13 @@ mod tests {
             assert!(c.dir.ends_with(&c.meta.game_id) && c.meta_dir.ends_with(&c.meta.game_id));
         }
         assert!(root.join("clips/Half-Life 2/a.jpg").exists());
-        assert_eq!(
+        assert!(
             scan(root)
                 .iter()
                 .find(|c| c.meta.id == "a")
                 .unwrap()
                 .meta
-                .review,
-            Review::Kept
+                .viewed
         );
         // The old folders are gone because they are empty.
         assert!(!root.join("clips/hl2").exists() && !root.join("meta/hl2").exists());
@@ -992,7 +955,7 @@ mod tests {
             assert_eq!(clips.len(), 1);
             assert_eq!(clips[0].meta.game_id, "New");
             assert_eq!(clips[0].meta.title.as_deref(), Some("my title"));
-            assert_eq!(clips[0].meta.review, Review::Kept);
+            assert!(clips[0].meta.viewed);
         };
         // Crash after step 1: only the new sidecar exists besides the intact old clip.
         let d = tempfile::tempdir().unwrap();
@@ -1022,7 +985,7 @@ mod tests {
     fn tidy_treats_a_pending_trim_original_as_the_video() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
-        write_clip(root, &meta("a", 1, 0.5, Review::Kept), 4);
+        write_clip(root, &meta("a", 1, 0.5, true), 4);
         fs::rename(
             root.join("clips/game/a.mp4"),
             root.join("clips/game/a.mp4.orig"),

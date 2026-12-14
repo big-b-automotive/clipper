@@ -2,7 +2,6 @@
 
 mod apps;
 mod chrome;
-mod cli;
 mod clipboard;
 mod clips;
 mod commands;
@@ -75,14 +74,12 @@ fn main() {
         recorder::show_error(&why);
         return;
     }
-    let args: Vec<String> = std::env::args().collect();
     let state = Arc::new(AppState {
         pending: Mutex::new(pending::PendingDeletes::default()),
         trims: Mutex::new(trim::Trims::default()),
         io: Mutex::new(()),
         jobs: Mutex::new(Default::default()),
         next_job: AtomicU64::new(1),
-        initial_review: cli::review_game(&args),
     });
     let cache = Arc::new(ScanCache {
         at: Mutex::new(None),
@@ -90,10 +87,9 @@ fn main() {
 
     let bg_state = state.clone();
     let built = tauri::Builder::default()
-        // Must be first: a second launch forwards its arguments here and exits.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        // Must be first: a second launch brings this window forward and exits.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             focus_main(app);
-            let _ = app.emit("review-request", cli::review_game(&argv));
         }))
         .manage(state.clone())
         .register_asynchronous_uri_scheme_protocol("clip", move |_ctx, request, responder| {
@@ -185,7 +181,7 @@ fn main() {
             commands::app_status,
             commands::get_config,
             commands::set_config,
-            commands::keep_clip,
+            commands::view_clip,
             commands::delete_clip,
             commands::undo_delete,
             commands::rename_clip,
@@ -194,7 +190,6 @@ fn main() {
             commands::open_apps,
             commands::set_game,
             commands::browse_game,
-            commands::initial_review,
             commands::export_clip,
             commands::cancel_export,
             commands::trim_clip,

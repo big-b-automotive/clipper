@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+trash = "5"
 clipper-core.workspace = true
 clipper-win.workspace = true
 clipper-video.workspace = true

@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { store, subscribe, startPolling, refreshClips, refreshConfig, refreshUpdate, visibleClips, clearFilters } from './store.js';
+import { store, subscribe, startPolling, refreshClips, refreshConfig, refreshUpdate } from './store.js';
 import { initToasts, toast } from './toast.js';
 import { createLibrary } from './library.js';
 import { createPlayer } from './player.js';
@@ -94,7 +94,7 @@ function drawChrome() {
     const bar = h('span', { class: 'meter-fill' });
     bar.style.width = `${Math.max(store.used > 0 ? 3 : 0, frac * 100)}%`;
     storageEl.classList.toggle('full', frac > 0.9);
-    storageEl.title = store.cap > 0 ? `Library: ${bytes(store.used)} of ${bytes(store.cap)}. Kept clips are never removed.` : `Library: ${bytes(store.used)}`;
+    storageEl.title = store.cap > 0 ? `Library: ${bytes(store.used)} of ${bytes(store.cap)}. Past the limit, the oldest unwatched clips go to the Recycle Bin.` : `Library: ${bytes(store.used)}`;
     append(storageEl, [
       h('span', { class: 'storage-text', text: store.cap > 0 ? `${bytes(store.used)} of ${bytes(store.cap)}` : bytes(store.used) }),
       store.cap > 0 ? h('span', { class: 'meter', role: 'img', 'aria-label': `${Math.round(frac * 100)} percent of the library limit used` }, bar) : null]);
@@ -139,7 +139,7 @@ window.addEventListener('keydown', (e) => {
   if (typing) return;
   if (e.key === '?' ) { e.preventDefault(); help.open(); return; }
   if (view === 'player') {
-    // A focused button keeps Enter and Space for itself, so Enter on "Delete" never keeps the clip.
+    // A focused button keeps Enter and Space for itself, so they press it rather than play or pause.
     if (t instanceof HTMLElement && t.tagName === 'BUTTON' && (e.key === 'Enter' || e.key === ' ')) return;
     player.onKey(e);
   } else if (e.key === 'Escape' && view === 'settings') go('library');
@@ -150,26 +150,6 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) { library.hide(); player.onHidden(); } else player.onVisible();
 });
 
-// ---- `--review <game>` from a second launch or the first
-async function review(gameId) {
-  await refreshClips();
-  if (!gameId) return;
-  // Nothing else may hide the clips being reviewed.
-  clearFilters();
-  store.filter.review = 'unreviewed';
-  store.filter.game = gameId;
-  store.reviewBanner = true;
-  const list = visibleClips();
-  if (list.length) {
-    // Oldest first reads like the session did.
-    const ordered = [...list].reverse();
-    openClip(ordered[0], ordered);
-  } else {
-    go('library');
-    toast('Nothing to review for that game.');
-  }
-}
-
 async function boot() {
   go('library');
   refreshConfig().catch(() => {});
@@ -179,9 +159,6 @@ async function boot() {
   await refreshClips();
   library.render();
   drawChrome();
-  const initial = await api.initialReview().catch(() => null);
-  if (initial) review(initial);
-  api.on('review-request', (gameId) => review(gameId));
 }
 
 boot();

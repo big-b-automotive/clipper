@@ -11,7 +11,7 @@ use crate::{
 use clipper_core::{
     config::Config,
     learning::Learned,
-    library::{Clip, ClipMeta, Review},
+    library::{Clip, ClipMeta},
     paths,
 };
 use serde::{Deserialize, Serialize};
@@ -29,11 +29,10 @@ use tauri::{AppHandle, Emitter, State, WebviewWindow};
 pub struct AppState {
     pub pending: Mutex<PendingDeletes>,
     pub trims: Mutex<trim::Trims>,
-    /// Serializes sidecar/learning writes so keep, delete-commit and reset never interleave.
+    /// Serializes sidecar/learning writes so viewing, delete-commit and reset never interleave.
     pub io: Mutex<()>,
     pub jobs: Mutex<HashMap<u64, Arc<export::Job>>>,
     pub next_job: AtomicU64,
-    pub initial_review: Option<String>,
 }
 
 pub type St<'a> = State<'a, Arc<AppState>>;
@@ -53,9 +52,9 @@ fn find(game_id: &str, id: &str) -> Res<Clip> {
         .ok_or_else(|| "That clip no longer exists.".to_string())
 }
 
-fn learn(meta: &ClipMeta, kept: bool) {
+fn learn(apply: impl FnOnce(&mut Learned)) {
     let mut l = Learned::load();
-    l.feedback(meta, kept);
+    apply(&mut l);
     if let Err(e) = l.save() {
         tracing::warn!("could not save learning: {e:#}");
     }
@@ -106,12 +105,11 @@ pub fn set_config(state: St, config: Config) -> Res<Config> {
 }
 
 #[tauri::command]
-pub fn keep_clip(state: St, game_id: String, id: String) -> Res<()> {
+pub fn view_clip(state: St, game_id: String, id: String) -> Res<()> {
     let clip = find(&game_id, &id)?;
     let _g = lock(&state.io);
-    let before = clips::mark_kept(&clip).map_err(err)?;
-    if before.review == Review::Unreviewed {
-        learn(&before, true);
+    if clips::mark_viewed(&clip).map_err(err)? {
+        learn(|l| l.viewed(&clip.meta));
     }
     Ok(())
 }
@@ -188,11 +186,6 @@ pub async fn browse_game(window: WebviewWindow) -> Res<Option<String>> {
         .map_err(err)
 }
 
-#[tauri::command]
-pub fn initial_review(state: St) -> Option<String> {
-    state.initial_review.clone()
-}
-
 /// Move one clip's files to the Recycle Bin and apply learning. Runs off the UI thread.
 pub fn commit_delete(state: &AppState, clip: &Clip) {
     let key: ClipKey = (clip.meta.game_id.clone(), clip.meta.id.clone());
@@ -200,11 +193,8 @@ pub fn commit_delete(state: &AppState, clip: &Clip) {
     lock(&state.trims).forget(&key);
     {
         let _g = lock(&state.io);
-        // The user may have kept it in the meantime; judge by what is on disk now.
-        let negative = paths::read_json::<ClipMeta>(&clip.sidecar()).map_or_else(
-            || clips::delete_is_negative(&clip.meta),
-            |m| clips::delete_is_negative(&m),
-        );
+        // It may have been watched since it was listed; judge by what is on disk now.
+        let meta = ClipMeta::read(&clip.sidecar()).unwrap_or_else(|| clip.meta.clone());
         let files: Vec<PathBuf> = [clip.video(), clip.legacy_thumbnail(), trim::orig_path(clip)]
             .into_iter()
             .filter(|p| p.exists())
@@ -212,9 +202,7 @@ pub fn commit_delete(state: &AppState, clip: &Clip) {
         match trash::delete_all(&files) {
             Ok(()) => {
                 let _ = std::fs::remove_file(clip.sidecar());
-                if negative {
-                    learn(&clip.meta, false);
-                }
+                learn(|l| l.deleted(&meta));
             }
             Err(e) => tracing::warn!("could not move clip to the Recycle Bin: {e}"),
         }

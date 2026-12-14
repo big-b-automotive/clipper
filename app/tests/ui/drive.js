@@ -15,7 +15,22 @@ async function step(name, fn) {
 }
 const $ = (s) => document.querySelector(s);
 
-await step('library lists the clip', () => until(() => $('.card-open'), 'a clip card'));
+await step('library lists the clip as new, with nothing to approve', async () => {
+  await until(() => $('.card-open'), 'a clip card');
+  if (!$('.new-badge')) throw new Error('an unwatched clip is not marked');
+  if ($('.act.keep')) throw new Error('there is still a Keep button');
+});
+
+await step('watching a clip is reported once', async () => {
+  $('.card-open').click();
+  const video = await until(() => $('.player:not([hidden]) video'), 'the player');
+  // The test clip has no picture to play, so say it has played.
+  Object.defineProperty(video, 'played', { configurable: true, get: () => ({ length: 1, start: () => 0, end: () => 3 }) });
+  video.dispatchEvent(new Event('timeupdate'));
+  video.dispatchEvent(new Event('timeupdate'));
+  await until(() => window.__report.viewed === 1, 'one view_clip call');
+  delete video.played;
+});
 
 const openPage = async (id) => {
   $(`[data-page=${id}]`).click();

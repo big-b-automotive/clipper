@@ -28,7 +28,7 @@ A keyword spotter (sherpa-onnx, offline) listens to mic and chat.
 Use short phrases, not whole sentences. Single words are fine for heads-ups, which never clip alone, but risky for clip-it phrases. Releases include the model. From source, unpack `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` (17.6 MB, from the sherpa-onnx `kws-models` GitHub release) so its files sit directly in `%APPDATA%\Clipper\models\kws`. Without it, everything else works.
 
 ## Learning
-Keep/delete nudges per-game weights for the signals behind that clip, bounded to 0.5x-1.5x so one bad evening cannot wreck it. Expiry is not feedback. Manual clips are not feedback. One button resets.
+Watching or deleting a clip nudges per-game weights for the signals behind that clip, bounded to 0.5x-1.5x so one bad evening cannot wreck it. A clip counts once, after two seconds of playing it (half of a shorter one); deleting a watched clip takes that back and counts against it. Removal by the size limit is not feedback. Manual clips are not feedback. One button resets.
 
 ## Developer mode
 Opt-in. Logs feature frames, phrase hits, triggers and "good moment" marks as JSONL (a few MB per hour, no audio or video). Replay with:

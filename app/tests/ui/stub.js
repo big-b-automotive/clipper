@@ -15,13 +15,14 @@
   const config = JSON.parse(JSON.stringify(window.__DEFAULT_CONFIG));
   const clip = {
     id: '20260101-000000-000', game_id: 'testgame', game_name: 'Test Game', created_unix: 1767225600,
-    duration_s: 1, score: 0.9, reasons: ['hotkey'], review: 'unreviewed', title: null, auto_kept: false, bytes: 1234,
+    duration_s: 1, score: 0.9, reasons: ['hotkey'], viewed: false, title: null, bytes: 1234,
   };
   const commands = {
-    list_clips: () => ({ clips: [clip], pending: [], games: [{ id: clip.game_id, name: clip.game_name }], used_bytes: 1234, cap_bytes: 1 << 30, unreviewed: 1 }),
+    list_clips: () => ({ clips: [clip], pending: [], games: [{ id: clip.game_id, name: clip.game_name }], used_bytes: 1234, cap_bytes: 0 }),
     app_status: () => ({ running: true, recording: null, recording_id: null, paused: false, problem: null, phrases_active: false, background: null, background_id: null }),
     get_config: () => ({ config: JSON.parse(JSON.stringify(config)), kws_installed: true, kws_dir: 'models' }),
     set_config: ({ config: c }) => { Object.assign(config, c); report.saved.push(JSON.parse(JSON.stringify(c))); return c; },
+    view_clip: () => { report.viewed = (report.viewed || 0) + 1; return null; },
     get_autostart: () => false,
     update_info: () => ({ current: 'test', latest: null, checked_unix: 0, enabled: false }),
   };

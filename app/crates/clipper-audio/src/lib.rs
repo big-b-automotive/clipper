@@ -93,11 +93,27 @@ pub struct AudioRecorder {
     kws: Option<Arc<kws::Kws>>,
 }
 
+/// The buffered audio of a stopped recorder, for the one that replaces it to carry on from.
+pub struct History([SpillRing; 4]);
+
 impl AudioRecorder {
     pub fn start(config: AudioConfig) -> anyhow::Result<Self> {
-        let make_ring = |t: Track| {
+        Self::resume(config, None)
+    }
+
+    /// Like `start`, keeping what an earlier recorder buffered. A microphone or voice chat
+    /// that is now switched off is forgotten too: off must not leave it in the next clip.
+    pub fn resume(config: AudioConfig, history: Option<History>) -> anyhow::Result<Self> {
+        let mut history = history.map(|h| h.0.map(Some)).unwrap_or_default();
+        let mut make_ring = |t: Track| {
+            let wanted = match t {
+                Track::Mic => config.record_mic,
+                Track::Chat => config.record_chat,
+                Track::Game | Track::Other => true,
+            };
+            let old = history[idx(t)].take().filter(|_| wanted);
             let dir = config.spill_dir.join(format!("audio-{t:?}").to_lowercase());
-            Mutex::new(SpillRing::new(dir))
+            Mutex::new(old.unwrap_or_else(|| SpillRing::new(dir)))
         };
         let tracks = Track::ALL.map(|t| TrackShared {
             track: t,
@@ -158,6 +174,16 @@ impl AudioRecorder {
             threads,
             kws,
         })
+    }
+
+    /// Stops capture, releasing the devices, and hands back what was buffered.
+    pub fn stop(self) -> History {
+        let shared = self.shared.clone();
+        drop(self);
+        History(std::array::from_fn(|i| {
+            let empty = SpillRing::new(PathBuf::new());
+            std::mem::replace(&mut *shared.tracks[i].ring.lock(), empty)
+        }))
     }
 
     /// Features over the last 250 ms.
@@ -625,6 +651,38 @@ mod tests {
         for (i, t) in Track::ALL.iter().enumerate() {
             assert_eq!(idx(*t), i);
         }
+    }
+
+    #[test]
+    fn a_restart_keeps_the_buffer_except_for_what_was_switched_off() {
+        let dir = std::env::temp_dir().join(format!("clipper-history-{}", std::process::id()));
+        let config = |record_mic| AudioConfig {
+            game_pid: 0,
+            record_mic,
+            record_chat: false,
+            chat_apps: Vec::new(),
+            phrases: Vec::new(),
+            kws_dir: dir.join("no-model"),
+            spill_dir: dir.clone(),
+        };
+        let first = AudioRecorder::start(config(true)).unwrap();
+        // Well before the recorder's own timeline, so nothing else is on it.
+        let t = now_us() - 10 * clipper_core::types::SECOND;
+        let marker: Arc<[u8]> = Arc::from(vec![7u8; mixer::CHUNK_FRAMES * 4]);
+        for track in [Track::Game, Track::Mic] {
+            first.shared.tracks[idx(track)].ring.lock().push(Chunk {
+                t,
+                key: true,
+                data: marker.clone(),
+            });
+        }
+        let second = AudioRecorder::resume(config(false), Some(first.stop())).unwrap();
+        let heard = |track| {
+            let pcm = second.snapshot(track, t, t + mixer::CHUNK_US).unwrap();
+            pcm.contains(&7)
+        };
+        assert!(heard(Track::Game));
+        assert!(!heard(Track::Mic), "the microphone was switched off");
     }
 
     #[test]

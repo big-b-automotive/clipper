@@ -1,9 +1,8 @@
 import { h, icon, clear } from './util.js';
 
 const KEYS = [
-  ['Review', [
+  ['Clips', [
     ['Space', 'Play or pause'],
-    ['Enter', 'Keep and go to the next clip'],
     ['Del', 'Delete (you can undo for 5 seconds)'],
     ['J / K', 'Previous / next clip'],
     ['Esc', 'Back to the library, or cancel a copy'],

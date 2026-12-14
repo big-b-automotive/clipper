@@ -12,7 +12,7 @@
 - **Always recording, never in the way.** Clipper keeps a short rolling replay buffer and lives in your system tray.
 - **Finds the good moments.** It detects highlights automatically, so you don't have to remember to hit save.
 - **Save on demand.** Press **Ctrl+Shift+F10** to keep the last 30 seconds and the next 8.
-- **Review and trim.** Open the window to watch, trim, and tweak your clips.
+- **Watch and trim.** Open the window to watch, trim, and tweak your clips.
 - **Share anywhere.** Copy a clip sized to fit under Discord's 20 MB limit.
 - **Private by design.** Everything runs on your PC. No account, no uploads, no telemetry.
 

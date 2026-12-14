@@ -90,11 +90,10 @@ export function createPlayer({ exit, showHelp }) {
   const delBtn = h('button', { class: 'btn danger', type: 'button', title: 'Delete (Del)', onclick: () => doDelete() }, icon('trash', 16), 'Delete');
   const discordBtn = h('button', { class: 'btn', type: 'button', title: 'Copy for Discord, under 20 MB (Ctrl+C)', onclick: () => doCopy('discord') }, icon('copy', 16), 'Copy for Discord');
   const origBtn = h('button', { class: 'btn', type: 'button', title: 'Copy original quality (Ctrl+Shift+C)', onclick: () => doCopy('original') }, icon('copy', 16), 'Copy original');
-  const keepBtn = h('button', { class: 'btn primary', type: 'button', title: 'Keep (Enter)', onclick: () => doKeep() }, icon('check', 16), 'Keep');
-  const actions = h('div', { class: 'actions' }, delBtn, h('div', { class: 'spacer' }), discordBtn, origBtn, keepBtn);
+  const actions = h('div', { class: 'actions' }, delBtn, h('div', { class: 'spacer' }), discordBtn, origBtn);
 
   const dock = h('div', { class: 'dock' }, tl, controls, actions);
-  const el = h('section', { class: 'player', 'aria-label': 'Review' }, header, stage, dock);
+  const el = h('section', { class: 'player', 'aria-label': 'Clip' }, header, stage, dock);
 
   // State
   let queue = []; // keys, snapshot at entry
@@ -158,6 +157,19 @@ export function createPlayer({ exit, showHelp }) {
   video.addEventListener('play', () => { drawPlay(); loop(); });
   video.addEventListener('pause', drawPlay);
   video.addEventListener('seeked', draw);
+  video.addEventListener('timeupdate', () => noteViewed());
+
+  // A clip counts as watched after a couple of seconds of playing it, or half of a short one.
+  // Seeking does not count, and neither does skipping past it.
+  function noteViewed() {
+    const c = cur();
+    if (!c || c.viewed) return;
+    let played = 0;
+    for (let i = 0; i < video.played.length; i += 1) played += video.played.end(i) - video.played.start(i);
+    if (played < Math.min(2, dur() / 2)) return;
+    c.viewed = true;
+    api.view(c).catch((e) => console.warn('view_clip failed', e));
+  }
   video.addEventListener('click', () => toggle());
   video.addEventListener('error', () => {
     if (video.getAttribute('src')) toast("This clip can't be played.", { kind: 'error' });
@@ -238,12 +250,10 @@ export function createPlayer({ exit, showHelp }) {
     const c = cur();
     if (!c) return;
     clear(titleBtn).append(h('span', { text: clipTitle(c) }));
-    const todo = queue.map((k) => store.clips.find((x) => keyOf(x) === k)).filter((x) => x && x.review === 'unreviewed');
     const idx = queue.indexOf(curKey);
-    pos.textContent = queue.length > 1 ? `${idx + 1} of ${queue.length}` + (todo.length ? `, ${todo.length} to review` : '') : '';
+    pos.textContent = queue.length > 1 ? `${idx + 1} of ${queue.length}` : '';
     prevBtn.disabled = idx <= 0;
     nextBtn.disabled = idx < 0 || idx >= queue.length - 1;
-    keepBtn.hidden = c.review === 'kept';
   }
 
   function draw(light = false) {
@@ -384,30 +394,12 @@ export function createPlayer({ exit, showHelp }) {
         { label: 'Copy original', icon: 'copy', run: () => doCopy('original') },
         { label: 'Show in File Explorer', icon: 'folder', run: () => api.openFolder(c).catch((err) => toast(String(err), { kind: 'error' })) },
         '-',
-        c.review === 'unreviewed' && { label: 'Keep', icon: 'check', run: doKeep },
-        '-',
         { label: 'Delete', icon: 'trash', danger: true, run: doDelete },
       ],
     });
   });
 
   // ---- navigation
-  function advance(fromKey) {
-    const idx = queue.indexOf(fromKey);
-    const pending = (k) => {
-      const c = store.clips.find((x) => keyOf(x) === k);
-      return c && c.review === 'unreviewed' && k !== fromKey;
-    };
-    const after = queue.slice(idx + 1).find(pending);
-    const before = queue.slice(0, Math.max(idx, 0)).reverse().find(pending);
-    const next = after || before;
-    if (next) openKey(next);
-    else {
-      toast("All caught up. Nothing left to review.");
-      exit();
-    }
-  }
-
   function step(dir) {
     const idx = queue.indexOf(curKey);
     for (let i = idx + dir; i >= 0 && i < queue.length; i += dir) {
@@ -421,20 +413,6 @@ export function createPlayer({ exit, showHelp }) {
   }
 
   // ---- actions
-  async function doKeep() {
-    const c = cur();
-    if (!c || busy()) return;
-    try {
-      if (c.review !== 'kept') {
-        await api.keep(c);
-        c.review = 'kept';
-        store.unreviewed = Math.max(0, store.unreviewed - 1);
-        toast('Kept');
-      }
-      advance(keyOf(c));
-    } catch (e) { toast(String(e), { kind: 'error' }); }
-  }
-
   async function doDelete() {
     const c = cur();
     if (!c || busy()) return;
@@ -445,7 +423,6 @@ export function createPlayer({ exit, showHelp }) {
     } catch (e) { return toast(String(e), { kind: 'error' }); }
     // Hide it locally right away; the backend hides it from the next listing too.
     store.clips = store.clips.filter((x) => keyOf(x) !== key);
-    if (c.review === 'unreviewed') store.unreviewed = Math.max(0, store.unreviewed - 1);
     const idx = queue.indexOf(key);
     queue = queue.filter((k) => k !== key);
     lastDelete = snapshot;
@@ -456,14 +433,12 @@ export function createPlayer({ exit, showHelp }) {
     advanceFromRemoved(idx);
   }
 
+  /** On to the clip that took the deleted one's place, else the one before. */
   function advanceFromRemoved(idx) {
-    const pending = (k) => {
-      const c = store.clips.find((x) => keyOf(x) === k);
-      return c && c.review === 'unreviewed';
-    };
-    const next = queue.slice(idx).find(pending) || queue.slice(0, idx).reverse().find(pending);
+    const here = (k) => store.clips.some((x) => keyOf(x) === k);
+    const next = queue.slice(idx).find(here) || queue.slice(0, idx).reverse().find(here);
     if (next) openKey(next);
-    else { toast('All caught up. Nothing left to review.'); exit(); }
+    else exit();
   }
 
   async function undoDelete(snapshot, idx) {
@@ -474,7 +449,6 @@ export function createPlayer({ exit, showHelp }) {
     store.clips.push(snapshot);
     store.clips.sort((a, b) => b.created_unix - a.created_unix);
     if (!queue.includes(k)) queue.splice(Math.min(idx ?? queue.length, queue.length), 0, k);
-    if (snapshot.review === 'unreviewed') store.unreviewed += 1;
     toast('Restored');
     // Return to the clip so the undo feels like a rewind.
     if (!el.hidden) openKey(k);
@@ -553,7 +527,7 @@ export function createPlayer({ exit, showHelp }) {
   const showProgress = (label, pct, note) => drawProgress(exportBox, label, pct, note);
   function hideProgress() { exportBox.hidden = true; clear(exportBox); }
   function drawBusy() {
-    for (const b of [discordBtn, origBtn, keepBtn, delBtn, trimBtn, resetTrim]) b.disabled = busy();
+    for (const b of [discordBtn, origBtn, delBtn, trimBtn, resetTrim]) b.disabled = busy();
     const tb = trimBusy();
     for (const hd of [hStart, hEnd]) {
       hd.setAttribute('tabindex', tb ? '-1' : '0');
@@ -586,7 +560,7 @@ export function createPlayer({ exit, showHelp }) {
       const nav = { j: -1, J: -1, ArrowDown: -1, k: 1, K: 1, ArrowUp: 1 }[k];
       if (nav) step(nav);
       else if (k === 'Escape') exit();
-      else if (k !== ' ' && k !== 'Enter' && k !== 'Delete' && k !== 'Backspace') return false;
+      else if (k !== ' ' && k !== 'Delete' && k !== 'Backspace') return false;
       e.preventDefault();
       return true;
     }
@@ -595,7 +569,6 @@ export function createPlayer({ exit, showHelp }) {
     if (ctrl || e.altKey) return false;
     switch (k) {
       case ' ': toggle(); break;
-      case 'Enter': doKeep(); break;
       case 'Delete': case 'Backspace': doDelete(); break;
       case 'j': case 'J': case 'ArrowDown': step(-1); break;
       case 'k': case 'K': case 'ArrowUp': step(1); break;
@@ -637,7 +610,7 @@ export function createPlayer({ exit, showHelp }) {
     onKey,
     onHidden,
     onVisible,
-    /** Called when the clip list changes while reviewing. */
+    /** Called when the clip list changes while a clip is open. */
     onClips() { if (curKey && !el.hidden) { drawHeader(); } },
   };
 }

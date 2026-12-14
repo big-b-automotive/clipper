@@ -247,7 +247,7 @@ export function createSettings({ updater }) {
       h('div', { class: 'sens-top' }, h('span', { class: 'row-label', text: 'How many moments to save' }), out),
       i,
       h('div', { class: 'sens-ends' }, h('span', { text: 'Only the best' }), h('span', { text: 'Catch everything' })),
-      h('p', { class: 'row-desc', id: 'sens-d', text: 'One setting for every game. Clipper also learns from what you keep and delete.' }));
+      h('p', { class: 'row-desc', id: 'sens-d', text: 'One setting for every game. Clipper also learns from what you watch and delete.' }));
   }
 
   function learning() {
@@ -255,7 +255,7 @@ export function createSettings({ updater }) {
     const idle = () => clear(box).append(h('button', { class: 'btn', type: 'button', onclick: ask, id: 'reset-learning' }, 'Reset learning'));
     const ask = () => {
       clear(box).append(
-        h('span', { class: 'muted', text: 'Forget everything learned from your keeps and deletes?' }),
+        h('span', { class: 'muted', text: 'Forget everything learned from what you watch and delete?' }),
         h('button', {
           class: 'btn danger', type: 'button', onclick: async () => {
             try { await api.resetLearning(); toast('Learning reset'); } catch (e) { toast(String(e), { kind: 'error' }); }
@@ -342,7 +342,7 @@ export function createSettings({ updater }) {
       section('Hotkey', null,
         row('Save the last 30 seconds', 'Works while a game is being recorded.', hotkeyButton('hk-save', 'save_hotkey'), 'hk-save')),
       section('Learning', null,
-        row('What Clipper learned', 'Keeping a clip makes similar moments more likely, deleting makes them less likely, per game. Nothing leaves your PC.', learning(), 'reset-learning')),
+        row('What Clipper learned', 'Watching a clip makes similar moments more likely, deleting makes them less likely, per game. Nothing leaves your PC.', learning(), 'reset-learning')),
     ];
   }
 
@@ -378,12 +378,8 @@ export function createSettings({ updater }) {
   function storagePage() {
     return [
       section('Storage', null,
-        row('Library size limit', 'Oldest low-scoring unreviewed clips go first when it fills. Kept clips are never removed. 0 means no limit.',
-          numberInput('cap', 'library_cap_gb', { min: 0, max: 10000, step: 1, unit: 'GB' }), 'cap'),
-        row('Keep clips automatically', 'New clips are kept without review. This does not teach Clipper anything. Kept clips are never removed automatically, so the library can grow past its limit.',
-          sw('autokeep', 'auto_keep'), 'autokeep'),
-        row('Delete unreviewed clips after', 'Kept clips stay. 0 means never.',
-          numberInput('exp', 'expire_days', { min: 0, max: 3650, step: 1, unit: 'days' }), 'exp')),
+        row('Library size limit', '0 means no limit. Past it, the oldest clips you have not watched go to the Recycle Bin first.',
+          numberInput('cap', 'library_cap_gb', { min: 0, max: 10000, step: 1, unit: 'GB' }), 'cap')),
     ];
   }
 

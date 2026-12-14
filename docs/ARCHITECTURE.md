@@ -23,7 +23,7 @@ One folder, per user (`%LOCALAPPDATA%\Programs\Clipper` when installed; anywhere
 
 ## Processes
 **clipper-recorder** (always on) captures, detects, saves, and owns the tray icon, hotkeys and toast. It links no UI framework.
-**clipper-app** (on demand) is the Tauri window. Its program is `clipper.exe`. It is single-instance, starts the recorder if none is running, and quits when closed or when the recorder exits (it watches the recorder's mutex). `clipper --review <game-id>` opens on that game's unreviewed clips.
+**clipper-app** (on demand) is the Tauri window. Its program is `clipper.exe`. It is single-instance, starts the recorder if none is running, and quits when closed or when the recorder exits (it watches the recorder's mutex).
 
 They share only files. Writers use temp file + rename. Readers poll modification times (1 s) and tolerate missing or malformed files.
 
@@ -74,7 +74,7 @@ Below 500 MB free on the clips or temp drive the recorder stops capturing, says 
                            \-> AudioFeat, phrases -------------------/
 
 - Video: Annex B, 1920x1080 max (aspect kept, never upscaled), 60 fps CFR, 15 Mbps, 1 s keyframes, no B-frames, SPS/PPS before every keyframe. Pacing repeats the last frame, so raw H.264 needs no timestamps.
-- Audio: 48 kHz s16le. Game and Other stereo, Chat and Mic mono. 100 ms chunks, continuous: gaps are filled with silence so sample count equals time.
+- Audio: 48 kHz s16le. Game and Other stereo, Chat and Mic mono. 100 ms chunks, continuous: gaps are filled with silence so sample count equals time. Restarting audio capture (a settings change, another game in front) keeps what is buffered, except the track of a mic or voice chat that was switched off.
 - `SpillRing` holds 60 s in RAM. `set_retention` up to 180 s moves the excess to a temp file.
 - Saving snapshots the rings from the keyframe at or before the start, writes temp files, and runs FFmpeg with video copied and audio encoded as AAC. Runs at below-normal priority on its own thread.
 

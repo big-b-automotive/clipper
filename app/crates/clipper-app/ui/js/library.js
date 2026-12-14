@@ -1,6 +1,6 @@
 import { api } from './api.js';
 import {
-  store, visibleClips, visiblePending, reviewCounts, refreshClips, setView, hasFilters, clearFilters, DATE_RANGES,
+  store, visibleClips, visiblePending, refreshClips, setView, clearFilters, DATE_RANGES,
 } from './store.js';
 import { toast } from './toast.js';
 import {
@@ -45,18 +45,9 @@ function stamp(c, withDay) {
 export function createLibrary({ openClip, goSettings }) {
   // Everything in the bar is built once and updated in place, so the 1.5 s refresh can never
   // steal focus, move the caret in the search box or close a menu.
-  const tabs = [['all', 'All'], ['unreviewed', 'To review'], ['kept', 'Kept']].map(([key, label]) => {
-    const count = h('span', { class: 'count' });
-    const b = h('button', { type: 'button', class: 'seg', onclick: () => { store.filter.review = key; render(); } }, label, count);
-    return { key, b, count };
-  });
   const views = [['recent', 'Recent'], ['game', 'By game']].map(([key, label]) => ({
     key, b: h('button', { type: 'button', class: 'seg', onclick: () => { setView(key); render(); } }, label),
   }));
-  const reviewing = h('button', {
-    class: 'pill-btn', type: 'button', hidden: true,
-    onclick: () => { store.filter.game = ''; store.reviewBanner = false; render(); },
-  });
   const search = h('input', {
     type: 'text', class: 'search-input', placeholder: 'Search clips and games', 'aria-label': 'Search clips',
     autocomplete: 'off', spellcheck: 'false', maxlength: '120',
@@ -81,13 +72,10 @@ export function createLibrary({ openClip, goSettings }) {
 
   const filters = h('div', { class: 'filters' },
     h('div', { class: 'filter-row' },
-      h('div', { class: 'segmented', role: 'group', 'aria-label': 'Show' }, tabs.map((t) => t.b)),
-      reviewing,
-      h('div', { class: 'spacer' }),
-      h('div', { class: 'segmented', role: 'group', 'aria-label': 'Layout' }, views.map((v) => v.b))),
-    h('div', { class: 'filter-row' },
       h('div', { class: 'search' }, icon('search', 16), search, searchClear),
-      gameSelect.button, dateSelect.button));
+      gameSelect.button, dateSelect.button,
+      h('div', { class: 'spacer' }),
+      h('div', { class: 'segmented', role: 'group', 'aria-label': 'Layout' }, views.map((v) => v.b))));
   const body = h('div', { class: 'lib-body' });
   const el = h('section', { class: 'library', 'aria-label': 'Library' }, filters, body);
   let shown = []; // clips in the order they are on screen, for the player's queue
@@ -170,15 +158,6 @@ export function createLibrary({ openClip, goSettings }) {
   }
 
   function focusFirstCard() { body.querySelector('.card-open')?.focus(); }
-
-  async function keep(c, btn) {
-    const key = keyOf(c);
-    const next = neighborKey(key);
-    if (btn) btn.disabled = true;
-    try { await api.keep(c); } catch (e) { if (btn) btn.disabled = false; return toast(String(e), { kind: 'error' }); }
-    await refreshClips();
-    focusCard(key, next);
-  }
 
   async function discard(c, btn) {
     const next = neighborKey(keyOf(c));
@@ -267,8 +246,6 @@ export function createLibrary({ openClip, goSettings }) {
         { label: 'Copy original', icon: 'copy', run: () => copy(c, 'original') },
         { label: 'Show in File Explorer', icon: 'folder', run: () => api.openFolder(c).catch((e) => toast(String(e), { kind: 'error' })) },
         '-',
-        c.review === 'unreviewed' && { label: 'Keep', icon: 'check', run: () => keep(c) },
-        '-',
         { label: 'Delete', icon: 'trash', danger: true, run: () => discard(c) },
       ],
     });
@@ -277,11 +254,11 @@ export function createLibrary({ openClip, goSettings }) {
   function card(c, withDay) {
     if (c.pending) return pendingCard(c);
     const key = keyOf(c);
-    const unreviewed = c.review === 'unreviewed';
     const title = clipTitle(c);
     const open = () => { stopPreview(); openClip(c, shown); };
     const openBtn = h('button', { class: 'card-open', type: 'button', 'aria-label': `Open ${title}`, onclick: open },
-      h('div', { class: 'thumb' }, picture(thumbUrl(c)), h('span', { class: 'dur', text: duration(c.duration_s) })));
+      h('div', { class: 'thumb' }, picture(thumbUrl(c)), h('span', { class: 'dur', text: duration(c.duration_s) }),
+        c.viewed ? null : h('span', { class: 'new-badge', text: 'New' })));
     const titleEl = h('div', { class: 'card-title' }, editing && editing.key === key ? editing.input : title);
     if (!(editing && editing.key === key)) titleEl.title = title;
     // Where the picture shows the game is what the section says; in the one list each card says it.
@@ -296,15 +273,12 @@ export function createLibrary({ openClip, goSettings }) {
       more);
     // The text beside the picture opens the clip too, for the mouse; the picture button is the keyboard's.
     meta.addEventListener('click', (e) => { if (e.target === meta || e.target.closest('.card-text') && !e.target.closest('input')) open(); });
-    // Real buttons cannot live inside the open button, so they sit on the picture beside it.
-    const act = (cls, label, ic, run) => h('button', {
-      class: `act ${cls}`, type: 'button', title: label, 'aria-label': `${label}: ${title}`,
-      onclick: (e) => run(c, e.currentTarget),
-    }, icon(ic, 15));
-    // Kept clips show nothing extra: keeping is the normal state, and Delete is in the menu.
-    const node = h('div', { class: 'card', 'data-key': key },
-      openBtn, meta,
-      unreviewed ? h('div', { class: 'card-acts' }, act('keep', 'Keep', 'check', keep), act('discard', 'Discard', 'trash', discard)) : null);
+    // A real button cannot live inside the open button, so delete sits on the picture beside it.
+    const del = h('button', {
+      class: 'act discard', type: 'button', title: 'Delete', 'aria-label': `Delete: ${title}`,
+      onclick: (e) => discard(c, e.currentTarget),
+    }, icon('trash', 15));
+    const node = h('div', { class: 'card', 'data-key': key }, openBtn, meta, h('div', { class: 'card-acts' }, del));
     // Hover preview is a mouse nicety; keyboard users get the thumbnail and open the clip directly.
     node.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') startPreview(node, c); });
     node.addEventListener('pointerleave', stopPreview);
@@ -327,12 +301,6 @@ export function createLibrary({ openClip, goSettings }) {
 
   function renderFilters() {
     const f = store.filter;
-    const n = reviewCounts();
-    for (const t of tabs) {
-      t.b.classList.toggle('on', f.review === t.key);
-      t.b.setAttribute('aria-pressed', String(f.review === t.key));
-      t.count.textContent = n[t.key];
-    }
     for (const v of views) {
       v.b.classList.toggle('on', store.view === v.key);
       v.b.setAttribute('aria-pressed', String(store.view === v.key));
@@ -344,9 +312,6 @@ export function createLibrary({ openClip, goSettings }) {
     dateSelect.setOptions(DATE_RANGES, f.date);
     if (search.value !== f.search) search.value = f.search;
     searchClear.hidden = !f.search;
-    const name = f.game && store.games.find((g) => g.id === f.game)?.name;
-    reviewing.hidden = !(f.game && f.review === 'unreviewed' && store.reviewBanner);
-    if (!reviewing.hidden) clear(reviewing).append(`Reviewing ${name || f.game}`, icon('x', 12));
   }
 
   function empty() {
@@ -354,14 +319,11 @@ export function createLibrary({ openClip, goSettings }) {
     const hasAny = store.clips.length > 0 || store.pending.length > 0;
     const key = store.config ? hotkeyLabel(store.config.save_hotkey) : null;
     if (hasAny) {
-      const caughtUp = f.review === 'unreviewed' && !hasFilters(f);
       return h('div', { class: 'empty' },
-        h('div', { class: 'empty-art' }, icon(caughtUp ? 'check' : 'film', 34)),
-        h('h2', { text: caughtUp ? "You're all caught up" : 'No clips match' }),
-        h('p', { text: caughtUp ? 'Every clip has been reviewed. New moments will show up here.' : 'Try different words, or loosen the filters.' }),
-        caughtUp
-          ? h('button', { class: 'btn', type: 'button', onclick: () => { f.review = 'all'; render(); } }, 'Show all clips')
-          : h('button', { class: 'btn', type: 'button', onclick: () => { clearFilters(); store.reviewBanner = false; render(); } }, 'Clear all filters'));
+        h('div', { class: 'empty-art' }, icon('film', 34)),
+        h('h2', { text: 'No clips match' }),
+        h('p', { text: 'Try different words, or loosen the filters.' }),
+        h('button', { class: 'btn', type: 'button', onclick: () => { clearFilters(); render(); } }, 'Clear all filters'));
     }
     return h('div', { class: 'empty first' },
       h('img', { class: 'empty-logo', src: 'img/logo.svg', alt: '', width: 72, height: 72, draggable: false }),

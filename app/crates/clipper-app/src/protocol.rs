@@ -233,7 +233,6 @@ pub fn serve(clip: &Clip, kind: Kind, range: Option<&str>) -> Response<Vec<u8>> 
 mod tests {
     use super::*;
     use crate::clips::test_util::*;
-    use clipper_core::library::Review;
 
     #[test]
     fn path_parsing_rejects_traversal_and_junk() {
@@ -338,7 +337,7 @@ mod tests {
     #[test]
     fn serves_partial_content() {
         let d = tempfile::tempdir().unwrap();
-        write_clip(d.path(), &meta("g", "1", 1, Review::Unreviewed), 1000);
+        write_clip(d.path(), &meta("g", "1", 1, false), 1000);
         let clip = crate::clips::find(d.path(), d.path(), "g", "1").unwrap();
         let r = serve(&clip, Kind::Video, Some("bytes=10-19"));
         assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);

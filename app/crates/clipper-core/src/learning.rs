@@ -26,12 +26,20 @@ impl Learned {
             .copied()
             .map_or_else(Weights::default, clamped)
     }
-    /// The user kept or deleted an unreviewed clip. Ignores hotkey clips.
-    pub fn feedback(&mut self, clip: &ClipMeta, kept: bool) {
+    /// The user watched a clip for the first time, which counts for what caught it.
+    pub fn viewed(&mut self, clip: &ClipMeta) {
+        self.nudge(clip, STEP);
+    }
+    /// The user deleted a clip, which counts against what caught it. Watching it first had
+    /// counted for it, so that is taken back too.
+    pub fn deleted(&mut self, clip: &ClipMeta) {
+        self.nudge(clip, if clip.viewed { -2.0 * STEP } else { -STEP });
+    }
+    /// Ignores hotkey clips: the user asked for those, so they say nothing about the detector.
+    fn nudge(&mut self, clip: &ClipMeta, delta: f32) {
         if clip.reasons.contains(&Reason::Hotkey) {
             return;
         }
-        let delta = if kept { STEP } else { -STEP };
         let w = self.games.entry(clip.game_id.clone()).or_default();
         for reason in &clip.reasons {
             let slot = match reason {
@@ -81,7 +89,6 @@ fn clamped(w: Weights) -> Weights {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::Review;
 
     fn clip(reasons: &[Reason]) -> ClipMeta {
         ClipMeta {
@@ -92,9 +99,8 @@ mod tests {
             duration_s: 20.0,
             score: 0.5,
             reasons: reasons.to_vec(),
-            review: Review::Unreviewed,
+            viewed: false,
             title: None,
-            auto_kept: false,
         }
     }
 
@@ -104,24 +110,34 @@ mod tests {
     }
 
     #[test]
-    fn keep_and_delete_nudge_only_the_reasons() {
+    fn viewing_and_deleting_nudge_only_the_reasons() {
         let mut l = Learned::default();
-        l.feedback(&clip(&[Reason::Mic, Reason::Visual]), true);
+        l.viewed(&clip(&[Reason::Mic, Reason::Visual]));
         let w = l.weights("g");
         assert!(w.mic > 1.0 && w.visual > 1.0);
         assert_eq!(w.chat, 1.0);
-        l.feedback(&clip(&[Reason::Mic]), false);
-        l.feedback(&clip(&[Reason::Mic]), false);
+        l.deleted(&clip(&[Reason::Mic]));
+        l.deleted(&clip(&[Reason::Mic]));
         assert!(l.weights("g").mic < 1.0);
         assert_eq!(l.weights("other"), Weights::default());
+    }
+
+    #[test]
+    fn deleting_a_watched_clip_still_counts_against_it() {
+        let mut l = Learned::default();
+        let mut m = clip(&[Reason::Mic]);
+        l.viewed(&m);
+        m.viewed = true;
+        l.deleted(&m);
+        assert!(l.weights("g").mic < 1.0);
     }
 
     #[test]
     fn weights_stay_bounded() {
         let mut l = Learned::default();
         for _ in 0..100 {
-            l.feedback(&clip(&[Reason::Chat]), true);
-            l.feedback(&clip(&[Reason::GameAudio]), false);
+            l.viewed(&clip(&[Reason::Chat]));
+            l.deleted(&clip(&[Reason::GameAudio]));
         }
         let w = l.weights("g");
         assert_eq!(w.chat, 1.5);
@@ -131,19 +147,19 @@ mod tests {
     #[test]
     fn hotkey_clips_are_not_feedback() {
         let mut l = Learned::default();
-        l.feedback(&clip(&[Reason::Hotkey, Reason::Mic]), false);
+        l.deleted(&clip(&[Reason::Hotkey, Reason::Mic]));
         assert!(l.games.is_empty());
     }
 
     #[test]
     fn rename_moves_weights_but_never_overwrites() {
         let mut l = Learned::default();
-        l.feedback(&clip(&[Reason::Mic]), true);
+        l.viewed(&clip(&[Reason::Mic]));
         l.rename("g", "New Name");
         assert!(l.weights("New Name").mic > 1.0);
         assert_eq!(l.weights("g"), Weights::default());
         // The new id already learned something: keep it.
-        l.feedback(&clip(&[Reason::Chat]), true);
+        l.viewed(&clip(&[Reason::Chat]));
         l.rename("g", "New Name");
         let w = l.weights("New Name");
         assert!(w.mic > 1.0 && w.chat == 1.0);

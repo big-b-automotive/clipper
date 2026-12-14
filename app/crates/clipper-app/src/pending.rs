@@ -82,12 +82,11 @@ impl PendingDeletes {
 mod tests {
     use super::*;
     use crate::clips::test_util::meta;
-    use clipper_core::library::Review;
     use std::path::PathBuf;
 
     fn clip(id: &str) -> Clip {
         Clip {
-            meta: meta("g", id, 1, Review::Unreviewed),
+            meta: meta("g", id, 1, false),
             dir: PathBuf::new(),
             meta_dir: PathBuf::new(),
             bytes: 1,

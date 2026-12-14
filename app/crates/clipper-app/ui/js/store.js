@@ -10,7 +10,6 @@ export const store = {
   games: [],
   used: 0,
   cap: 0,
-  unreviewed: 0,
   status: null,
   config: null,
   kws: { installed: false, dir: '' },
@@ -18,7 +17,7 @@ export const store = {
   update: null,
   loaded: false,
   // Library filters live here so they survive a trip into the player.
-  filter: { review: 'all', game: '', search: '', date: '' },
+  filter: { game: '', search: '', date: '' },
   // How the library is laid out: 'recent' (one list) or 'game' (one section per game).
   view: loadView(),
 };
@@ -51,7 +50,6 @@ export async function refreshClips() {
     store.games = l.games;
     store.used = l.used_bytes;
     store.cap = l.cap_bytes;
-    store.unreviewed = l.unreviewed;
     notify('clips');
   } catch (e) {
     console.error('list_clips failed', e);
@@ -115,10 +113,9 @@ export function hasFilters(f = store.filter) {
 }
 
 export function clearFilters() {
-  Object.assign(store.filter, { review: 'all', game: '', search: '', date: '' });
+  Object.assign(store.filter, { game: '', search: '', date: '' });
 }
 
-/** Everything but the review tab, so the tabs can show what each would contain. */
 function matches(c, f) {
   if (f.game && c.game_id !== f.game) return false;
   if (f.date) {
@@ -136,24 +133,11 @@ function matches(c, f) {
   return true;
 }
 
-const reviewOk = (c, f) => f.review === 'all' || c.review === (f.review === 'kept' ? 'kept' : 'unreviewed');
-
 export function visibleClips() {
-  const f = store.filter;
-  return store.clips.filter((c) => reviewOk(c, f) && matches(c, f));
+  return store.clips.filter((c) => matches(c, store.filter));
 }
 
-/** Clips still being saved, under the same filters. They are always unreviewed. */
+/** Clips still being saved, under the same filters. */
 export function visiblePending() {
-  const f = store.filter;
-  return store.pending.filter((c) => f.review !== 'kept' && matches(c, f));
-}
-
-/** What each tab would show under the other filters. */
-export function reviewCounts() {
-  const f = store.filter;
-  const own = store.clips.filter((c) => matches(c, f));
-  const pending = store.pending.filter((c) => matches(c, f)).length;
-  const unreviewed = own.filter((c) => c.review === 'unreviewed').length;
-  return { all: own.length + pending, unreviewed: unreviewed + pending, kept: own.length - unreviewed };
+  return store.pending.filter((c) => matches(c, store.filter));
 }

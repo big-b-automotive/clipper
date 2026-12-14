@@ -11,14 +11,14 @@ use crate::{
     },
     sound, winutil,
 };
-use clipper_audio::{AudioConfig, AudioRecorder};
+use clipper_audio::{AudioConfig, AudioRecorder, History};
 use clipper_core::{
     clock::now_us,
     config::{CaptureWhat, Config, Phrase, RecordWhen},
     detector::{Action, Detector},
     devlog::{DevLog, Entry},
     learning::Learned,
-    library::{self, Review},
+    library::{self, Clip},
     paths,
     status::{PendingClip, Status},
     types::{AudioFeat, ClipRequest, FeatureFrame, PhraseRole, Track, VideoFeat},
@@ -26,9 +26,7 @@ use clipper_core::{
 use clipper_video::{Target, VideoConfig, VideoRecorder};
 use std::{
     collections::HashMap,
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::Command,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -145,8 +143,6 @@ struct Session {
     id: String,
     submitted: u32,
     finished: u32,
-    /// Saved clips that await review.
-    ok: u32,
     ended: bool,
     rec: Option<Rec>,
     /// Process whose audio is the game track. Differs from `pid` only for the desktop
@@ -195,8 +191,8 @@ fn start_video(hwnd: isize, what: CaptureWhat) -> anyhow::Result<VideoRecorder> 
     })
 }
 
-fn start_audio(pid: u32, cfg: &Config) -> anyhow::Result<AudioRecorder> {
-    AudioRecorder::start(AudioConfig {
+fn start_audio(pid: u32, cfg: &Config, history: Option<History>) -> anyhow::Result<AudioRecorder> {
+    let config = AudioConfig {
         game_pid: pid,
         record_mic: cfg.record_mic,
         record_chat: cfg.record_chat,
@@ -204,7 +200,8 @@ fn start_audio(pid: u32, cfg: &Config) -> anyhow::Result<AudioRecorder> {
         phrases: cfg.phrases.clone(),
         kws_dir: paths::kws_model_dir(),
         spill_dir: paths::spill_dir(),
-    })
+    };
+    AudioRecorder::resume(config, history)
 }
 
 impl Session {
@@ -278,8 +275,11 @@ impl Session {
         rec.video_started = Instant::now();
     }
 
+    /// Starts audio capture, or restarts it without losing what is already buffered.
     fn start_audio_into(rec: &mut Rec, pid: u32, cfg: &Config) {
-        match start_audio(pid, cfg) {
+        // Stopping first frees the old capture before the new one opens.
+        let history = rec.audio.take().map(AudioRecorder::stop);
+        match start_audio(pid, cfg, history) {
             Ok(a) => {
                 a.set_retention(rec.retention);
                 a.set_muted(rec.away);
@@ -319,8 +319,6 @@ impl Session {
         self.audio_pid = pid;
         self.game_proc = proc;
         if let Some(rec) = self.rec.as_mut() {
-            // Dropping first frees the old capture before the new one opens.
-            rec.audio = None;
             Self::start_audio_into(rec, pid, &ctx.cfg);
         }
     }
@@ -454,7 +452,6 @@ impl Session {
             req,
             video: chunks,
             audio: Default::default(),
-            auto_keep: ctx.cfg.auto_keep,
         };
         // Counted now so a session that ends meanwhile still waits for this clip.
         self.submitted += 1;
@@ -662,6 +659,18 @@ fn pending_thumbnail(id: &str) -> PathBuf {
     paths::pending_dir().join(format!("{id}.jpg"))
 }
 
+/// Automatic removal goes to the Recycle Bin, so a size limit set too low loses nothing.
+fn recycle(clip: &Clip) -> anyhow::Result<()> {
+    let orig = clip.dir.join(format!("{}.mp4.orig", clip.meta.id));
+    let files: Vec<PathBuf> = [clip.video(), clip.legacy_thumbnail(), orig]
+        .into_iter()
+        .filter(|p| p.exists())
+        .collect();
+    trash::delete_all(&files)?;
+    std::fs::remove_file(clip.sidecar())?;
+    Ok(())
+}
+
 /// Scan, plan and remove on a short-lived low-priority thread, one at a time.
 fn spawn_cleanup(cfg: Config) {
     static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -692,7 +701,7 @@ fn spawn_cleanup(cfg: Config) {
             }
             clipper_core::tracks::prune(&clips);
             for c in library::plan_cleanup(&clips, &cfg, unix_now()) {
-                match library::remove(&c) {
+                match recycle(&c) {
                     Ok(()) => tracing::info!("cleanup removed {}", c.meta.id),
                     Err(e) => tracing::warn!("cleanup could not remove {}: {e}", c.meta.id),
                 }
@@ -701,25 +710,6 @@ fn spawn_cleanup(cfg: Config) {
         });
     if spawned.is_err() {
         RUNNING.store(false, Ordering::SeqCst);
-    }
-}
-
-fn launch_review(game_id: &str) {
-    let Some(exe) = winutil::own_dir().map(|d| d.join("clipper.exe")) else {
-        return;
-    };
-    if !exe.exists() {
-        tracing::info!("clipper.exe not found; skipping review");
-        return;
-    }
-    // DETACHED_PROCESS: the app must not inherit a console.
-    match Command::new(exe)
-        .args(["--review", game_id])
-        .creation_flags(0x0000_0008)
-        .spawn()
-    {
-        Ok(_) => tracing::info!("opened review for {game_id}"),
-        Err(e) => tracing::warn!("could not open review: {e}"),
     }
 }
 
@@ -893,10 +883,6 @@ impl Worker {
                     .find(|s| s.id == game && s.finished < s.submitted);
                 if let Some(s) = found {
                     s.finished += 1;
-                    // Only clips waiting for a review are worth opening the window for.
-                    if r.as_ref().is_ok_and(|m| m.review == Review::Unreviewed) {
-                        s.ok += 1;
-                    }
                 }
                 match r {
                     Ok(_) => {
@@ -1047,7 +1033,6 @@ impl Worker {
             id,
             submitted: 0,
             finished: 0,
-            ok: 0,
             ended: false,
             rec: None,
             audio_pid: pid,
@@ -1095,7 +1080,6 @@ impl Worker {
             name,
             submitted: 0,
             finished: 0,
-            ok: 0,
             ended: false,
             rec: None,
             audio_pid: 0,
@@ -1243,14 +1227,11 @@ impl Worker {
                 s.pause(&mut self.ctx);
             }
         }
-        // A finished session waits for its last save before opening the review.
+        // A finished session is kept until its last save is done.
         let mut i = 0;
         while i < self.sessions.len() {
             let s = &self.sessions[i];
             if s.ended && s.finished >= s.submitted {
-                if s.ok > 0 {
-                    launch_review(&s.id);
-                }
                 self.sessions.remove(i);
             } else {
                 i += 1;
@@ -1289,8 +1270,6 @@ impl Worker {
             rec.detector.configure(new.sensitivity, weights);
             rec.detector.set_triggers(new.triggers());
             if rec.audio_key != key {
-                // Dropping first releases the mic before the new settings take effect.
-                rec.audio = None;
                 rec.audio_key = key.clone();
                 Session::start_audio_into(rec, pid, &new);
             }
@@ -1300,7 +1279,7 @@ impl Worker {
                 rec.devlog = None;
             }
         }
-        if old.expire_days != new.expire_days || old.library_cap_gb != new.library_cap_gb {
+        if old.library_cap_gb != new.library_cap_gb {
             spawn_cleanup(new);
         }
         self.last_status = None;

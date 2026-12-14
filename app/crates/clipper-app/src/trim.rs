@@ -380,7 +380,6 @@ pub fn ffmpeg() -> PathBuf {
 mod tests {
     use super::*;
     use crate::clips::test_util::*;
-    use clipper_core::library::Review;
     use std::{
         fs,
         process::{Command, Stdio},
@@ -541,7 +540,7 @@ mod tests {
     fn undo_window_commit_and_second_trim_rules() {
         let t0 = Instant::now();
         let clip = |id: &str| {
-            let m = meta("g", id, 1, Review::Kept);
+            let m = meta("g", id, 1, true);
             Clip {
                 meta: m,
                 dir: PathBuf::from("x"),
@@ -685,7 +684,7 @@ mod tests {
             "the sample must have a cover"
         );
         let clip = Clip {
-            meta: meta("g", "src", 1, Review::Kept),
+            meta: meta("g", "src", 1, true),
             dir: d.path().to_path_buf(),
             meta_dir: d.path().to_path_buf(),
             bytes: 1,

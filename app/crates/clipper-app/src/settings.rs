@@ -41,7 +41,6 @@ pub fn sanitize(mut c: Config, previous: &Config) -> Config {
     } else {
         previous.library_cap_gb
     };
-    c.expire_days = c.expire_days.min(3650);
     c.save_hotkey = clean_hotkey(c.save_hotkey, previous.save_hotkey);
     c.mark_hotkey = clean_hotkey(c.mark_hotkey, previous.mark_hotkey);
     c.chat_apps = clean_list(&c.chat_apps);
@@ -77,9 +76,7 @@ mod tests {
         let mut c = prev.clone();
         c.sensitivity = 7.0;
         c.library_cap_gb = f32::NAN;
-        c.expire_days = 999_999;
         c.save_hotkey.vk = 0;
-        c.auto_keep = true;
         c.ignored = vec![" Foo.EXE ".into(), "foo.exe".into(), "".into()];
         c.phrases = vec![
             Phrase {
@@ -96,10 +93,8 @@ mod tests {
             },
         ];
         let s = sanitize(c, &prev);
-        assert!(s.auto_keep, "the keep-everything switch is not dropped");
         assert_eq!(s.sensitivity, 1.0);
         assert_eq!(s.library_cap_gb, prev.library_cap_gb);
-        assert_eq!(s.expire_days, 3650);
         assert_eq!(s.save_hotkey, prev.save_hotkey);
         assert_eq!(s.ignored, ["foo.exe"]);
         assert_eq!(s.phrases.len(), 1);

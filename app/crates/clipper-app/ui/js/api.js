@@ -8,7 +8,7 @@ export const api = {
   status: () => call('app_status'),
   getConfig: () => call('get_config'),
   setConfig: (config) => call('set_config', { config }),
-  keep: (c) => call('keep_clip', { gameId: c.game_id, id: c.id }),
+  view: (c) => call('view_clip', { gameId: c.game_id, id: c.id }),
   remove: (c) => call('delete_clip', { gameId: c.game_id, id: c.id }),
   undoRemove: (c) => call('undo_delete', { gameId: c.game_id, id: c.id }),
   trim: (c, start, end) => call('trim_clip', { gameId: c.game_id, id: c.id, start, end }),
@@ -19,7 +19,6 @@ export const api = {
   openApps: () => call('open_apps'),
   setGame: (exe, on) => call('set_game', { exe, on }),
   browseGame: () => call('browse_game'),
-  initialReview: () => call('initial_review'),
   exportClip: (c, o) => call('export_clip', {
     args: { game_id: c.game_id, id: c.id, start: o.start, end: o.end, muted: o.muted, mode: o.mode },
   }),

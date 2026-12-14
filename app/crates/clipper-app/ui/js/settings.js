@@ -250,7 +250,7 @@ export function createSettings({ updater }) {
       h('div', { class: 'sens-top' }, h('span', { class: 'row-label', text: 'How many moments to save' }), out),
       i,
       h('div', { class: 'sens-ends' }, h('span', { text: 'Only the best' }), h('span', { text: 'Catch everything' })),
-      h('p', { class: 'row-desc', id: 'sens-d', text: 'One setting for every game. Clipper also learns from what you watch and delete.' }));
+      h('p', { class: 'row-desc', id: 'sens-d', text: 'Clipper learns from what you watch and delete.' }));
   }
 
   function learning() {
@@ -384,7 +384,7 @@ export function createSettings({ updater }) {
           off(trigger('clip-chat', 'clip_chat', "Friends' reactions", c.record_chat ? 'Excitement in voice chat.' : "Friends' voices are switched off under Recording."),
             !c.record_chat, "Friends' voices are switched off under Recording."),
           trigger('clip-game', 'clip_game', 'Game sound', 'A sudden loud or busy moment in the game.'),
-          trigger('clip-phrases', 'clip_phrases', 'Phrases', 'Things you say, like “clip that”. They work even with everything above switched off.')),
+          trigger('clip-phrases', 'clip_phrases', 'Phrases', 'Things you say, like “clip that”.')),
         manual, manualWhy),
         off(sens, manual, manualWhy)),
       section('Hotkey', null,

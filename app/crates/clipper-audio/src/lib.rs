@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicI64, Ordering},
+    atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
 };
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -82,6 +82,10 @@ struct Shared {
     problems: Mutex<BTreeMap<&'static str, String>>,
     hits: Arc<Mutex<Vec<PhraseHit>>>,
     muted: Arc<AtomicBool>,
+    /// The phrase spotter. Swappable while capture runs, so changing phrases does not restart it.
+    kws: Mutex<Option<Arc<kws::Kws>>>,
+    /// Bumped by each `set_phrases`, so a slow load that was overtaken is dropped.
+    kws_gen: AtomicU64,
 }
 
 /// Running capture of all tracks. Dropping it stops all threads.
@@ -90,7 +94,6 @@ pub struct AudioRecorder {
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
-    kws: Option<Arc<kws::Kws>>,
 }
 
 /// The buffered audio of a stopped recorder, for the one that replaces it to carry on from.
@@ -133,29 +136,29 @@ impl AudioRecorder {
             problems: Mutex::new(BTreeMap::new()),
             hits: hits.clone(),
             muted: Arc::new(AtomicBool::new(false)),
+            kws: Mutex::new(None),
+            kws_gen: AtomicU64::new(0),
         });
         let stop = Arc::new(AtomicBool::new(false));
 
-        let kws = if config.record_mic || config.record_chat {
-            kws::Kws::start(
+        if config.record_mic || config.record_chat {
+            *shared.kws.lock() = kws::Kws::start(
                 &config.kws_dir,
                 config.phrases.clone(),
                 hits,
                 config.record_mic,
                 config.record_chat,
             )
-            .map(Arc::new)
-        } else {
-            None
-        };
+            .map(Arc::new);
+        }
 
         let mut threads = Vec::new();
         {
-            let (shared, stop, kws) = (shared.clone(), stop.clone(), kws.clone());
+            let (shared, stop) = (shared.clone(), stop.clone());
             threads.push(
                 std::thread::Builder::new()
                     .name("clipper-mixer".into())
-                    .spawn(move || mixer_loop(&shared, &stop, kws.as_deref()))
+                    .spawn(move || mixer_loop(&shared, &stop))
                     .context("spawn mixer thread")?,
             );
         }
@@ -172,7 +175,6 @@ impl AudioRecorder {
             shared,
             stop,
             threads,
-            kws,
         })
     }
 
@@ -229,7 +231,37 @@ impl AudioRecorder {
     }
 
     pub fn phrases_active(&self) -> bool {
-        self.kws.is_some()
+        self.shared.kws.lock().is_some()
+    }
+
+    /// Switches to new phrases without touching capture. The model loads on its own thread
+    /// while the old phrases keep working, so there is no gap in listening, and the audio
+    /// buffer and recorder carry on untouched.
+    pub fn set_phrases(&self, kws_dir: PathBuf, phrases: Vec<Phrase>, mic: bool, chat: bool) {
+        let generation = self.shared.kws_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let (shared, stop) = (self.shared.clone(), self.stop.clone());
+        let spawned = std::thread::Builder::new()
+            .name("clipper-kws-load".into())
+            .spawn(move || {
+                let new = kws::Kws::start(&kws_dir, phrases, shared.hits.clone(), mic, chat)
+                    .map(Arc::new);
+                let old = {
+                    let mut slot = shared.kws.lock();
+                    if stop.load(Ordering::Relaxed)
+                        || shared.kws_gen.load(Ordering::SeqCst) != generation
+                    {
+                        // Overtaken or stopped: `new` is dropped below, off the lock.
+                        new
+                    } else {
+                        std::mem::replace(&mut *slot, new)
+                    }
+                };
+                // Dropping a spotter joins its thread; not under the lock the mixer takes.
+                drop(old);
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("could not start loading the new phrases: {e}");
+        }
     }
 }
 
@@ -240,7 +272,8 @@ impl Drop for AudioRecorder {
             join_with_timeout(h, Duration::from_secs(3));
         }
         // The keyword thread stops when the last Arc (ours, now) goes.
-        self.kws = None;
+        let old = self.shared.kws.lock().take();
+        drop(old);
     }
 }
 
@@ -264,7 +297,7 @@ struct TrackMix {
     window: VecDeque<f32>,
 }
 
-fn mixer_loop(shared: &Shared, stop: &AtomicBool, kws: Option<&kws::Kws>) {
+fn mixer_loop(shared: &Shared, stop: &AtomicBool) {
     let mut mix: Vec<TrackMix> = (0..4)
         .map(|_| TrackMix {
             analyzer: features::Analyzer::new(),
@@ -281,8 +314,9 @@ fn mixer_loop(shared: &Shared, stop: &AtomicBool, kws: Option<&kws::Kws>) {
             next = (now - shared.t0_us - MIX_LATENCY_US) / mixer::CHUNK_US - 20;
         }
         while ready(next) {
+            let kws = shared.kws.lock().clone();
             for (i, tm) in mix.iter_mut().enumerate() {
-                emit(shared, &shared.tracks[i], tm, next, kws);
+                emit(shared, &shared.tracks[i], tm, next, kws.as_deref());
             }
             next += 1;
             shared

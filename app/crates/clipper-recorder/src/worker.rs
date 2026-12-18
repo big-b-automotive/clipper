@@ -77,6 +77,11 @@ struct AudioKey {
 }
 
 impl AudioKey {
+    /// True if capture itself must restart; a change of phrases alone does not need it.
+    fn needs_restart(&self, other: &Self) -> bool {
+        (self.mic, self.chat, &self.chat_apps) != (other.mic, other.chat, &other.chat_apps)
+    }
+
     fn of(c: &Config) -> Self {
         Self {
             mic: c.record_mic,
@@ -942,7 +947,7 @@ impl Worker {
             self.test_save_done = true;
             return self.on_event(Event::SaveHotkey);
         }
-        if now.duration_since(self.last_cfg) >= Duration::from_secs(1) {
+        if now.duration_since(self.last_cfg) >= Duration::from_millis(250) {
             self.last_cfg = now;
             self.reload_config();
         }
@@ -1294,8 +1299,18 @@ impl Worker {
             rec.detector.configure(new.sensitivity, weights);
             rec.detector.set_triggers(new.triggers());
             if rec.audio_key != key {
+                let restart = rec.audio_key.needs_restart(&key);
                 rec.audio_key = key.clone();
-                Session::start_audio_into(rec, pid, &new);
+                match &rec.audio {
+                    // Phrases only: swap the spotter, capture and its buffer are not touched.
+                    Some(a) if !restart => a.set_phrases(
+                        paths::kws_model_dir(),
+                        new.phrases.clone(),
+                        new.record_mic,
+                        new.record_chat,
+                    ),
+                    _ => Session::start_audio_into(rec, pid, &new),
+                }
             }
             if new.developer_mode && rec.devlog.is_none() {
                 rec.devlog = DevLog::create(&s.id, new.sensitivity).ok().map(|(l, _)| l);
@@ -1433,5 +1448,25 @@ mod disk_tests {
         assert_eq!(disk_shortage(Some(150), 100, true), None);
         // Unknown free space never stops a recording.
         assert_eq!(disk_shortage(None, 100, true), None);
+    }
+}
+
+#[cfg(test)]
+mod audio_key_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_change_of_phrases_keeps_capture_running() {
+        let base = Config::default();
+        let key = |f: &dyn Fn(&mut Config)| {
+            let mut c = base.clone();
+            f(&mut c);
+            AudioKey::of(&c)
+        };
+        let old = AudioKey::of(&base);
+        let phrases = key(&|c| c.phrases.clear());
+        assert!(old != phrases && !old.needs_restart(&phrases));
+        assert!(old.needs_restart(&key(&|c| c.record_mic = false)));
+        assert!(old.needs_restart(&key(&|c| c.chat_apps.push("x.exe".into()))));
     }
 }

@@ -12,6 +12,7 @@ fn config(dir: &std::path::Path) -> AudioConfig {
     AudioConfig {
         game_pid: 0,
         record_mic: false,
+        mic_device: String::new(),
         record_chat: false,
         chat_apps: vec!["discord.exe".into()],
         phrases: vec![],

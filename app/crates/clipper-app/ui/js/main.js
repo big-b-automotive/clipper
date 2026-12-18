@@ -84,6 +84,12 @@ function drawChrome() {
   // Which program, when one is being recorded or waiting in the background (ids may be missing).
   const gid = !s.running || s.problem || s.paused ? null : s.recording ? s.recording_id : s.background ? s.background_id : null;
   append(statusEl, [h('span', { class: 'dot', 'aria-hidden': 'true' }), gid ? gameIcon(gid, 16) : null, h('span', { class: 'status-text', text, title: text })]);
+  // Recording carries on without a microphone; this only says so.
+  if (s.running && store.config) {
+    const why = !store.config.record_mic ? 'The microphone is switched off, so clips have no microphone sound. You can turn it on under Settings, Recording.'
+      : s.mic_missing ? 'No microphone is connected, so clips have no microphone sound. Plug one in or choose another under Settings, Recording.' : null;
+    if (why) statusEl.append(h('span', { class: 'no-mic', id: 'no-mic', role: 'img', 'aria-label': why, title: why }, icon('micOff', 15)));
+  }
   if (cls === 'idle' && !s.paused) {
     statusEl.append(addGame.button);
     if (hadFocus) addGame.button.focus();
@@ -102,7 +108,7 @@ function drawChrome() {
 }
 
 subscribe((what) => {
-  if (what === 'status') drawChrome();
+  if (what === 'status' || what === 'config') drawChrome();
   if (what === 'clips') {
     drawChrome();
     if (view === 'library') library.render();

@@ -19,12 +19,16 @@
   };
   const commands = {
     list_clips: () => ({ clips: [clip], pending: [], games: [{ id: clip.game_id, name: clip.game_name }], used_bytes: 1234, cap_bytes: 0 }),
-    app_status: () => ({ running: true, recording: null, recording_id: null, paused: false, problem: null, phrases_active: false, background: null, background_id: null }),
+    app_status: () => ({ running: true, recording: null, recording_id: null, paused: false, problem: null, phrases_active: false, mic_missing: false, background: null, background_id: null }),
     get_config: () => ({ config: JSON.parse(JSON.stringify(config)), kws_installed: true, kws_dir: 'models' }),
     set_config: ({ config: c }) => { Object.assign(config, c); report.saved.push(JSON.parse(JSON.stringify(c))); return c; },
     list_screens: () => [
       { id: 'screen-a', number: 1, width: 3840, height: 2160, primary: true, preview: null },
       { id: 'screen-b', number: 2, width: 1920, height: 1080, primary: false, preview: null },
+    ],
+    list_mics: () => [
+      { id: 'mic-a', name: 'Desk microphone', default: true },
+      { id: 'mic-b', name: 'Headset (USB)', default: false },
     ],
     view_clip: () => { report.viewed = (report.viewed || 0) + 1; return null; },
     browse_folder: () => 'C:\\ClipsElsewhere',

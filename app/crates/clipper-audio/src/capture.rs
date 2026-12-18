@@ -53,6 +53,8 @@ pub struct Ctx {
     pub stats: Arc<WorkerStats>,
     /// While set, what was heard is replaced by silence before it is stored.
     pub muted: Arc<AtomicBool>,
+    /// For `Kind::Mic`: the endpoint id to open. Empty means the default microphone.
+    pub device: String,
 }
 
 fn sleep_interruptible(stop: &AtomicBool, total: Duration) {
@@ -75,9 +77,12 @@ pub fn worker(kind: Kind, ctx: Ctx) {
         match result {
             Ok(()) => {} // default device changed: reopen immediately
             Err(e) => {
-                tracing::warn!("capture {kind:?} failed: {e:#}");
+                // Only the first failure of a streak is logged: a missing microphone is retried
+                // every second and a half for as long as it stays missing.
+                if ctx.stats.failures.fetch_add(1, Ordering::Relaxed) == 0 {
+                    tracing::warn!("capture {kind:?} failed: {e:#}");
+                }
                 *ctx.stats.last_error.lock() = Some(format!("{e:#}"));
-                ctx.stats.failures.fetch_add(1, Ordering::Relaxed);
                 sleep_interruptible(&ctx.stop, Duration::from_millis(1500));
             }
         }
@@ -85,7 +90,7 @@ pub fn worker(kind: Kind, ctx: Ctx) {
     ctx.source.closed.store(true, Ordering::Relaxed);
 }
 
-fn open(kind: Kind) -> anyhow::Result<(AudioClient, usize, Option<String>)> {
+fn open(kind: Kind, device: &str) -> anyhow::Result<(AudioClient, usize, Option<String>)> {
     match kind {
         Kind::ProcessTree(pid) | Kind::SystemExcluding(pid) => {
             let include = matches!(kind, Kind::ProcessTree(_));
@@ -107,7 +112,13 @@ fn open(kind: Kind) -> anyhow::Result<(AudioClient, usize, Option<String>)> {
         }
         Kind::Mic => {
             let enumerator = wasapi::DeviceEnumerator::new()?;
-            let dev = enumerator.get_default_device(Direction::Capture)?;
+            let dev = if device.is_empty() {
+                enumerator.get_default_device(Direction::Capture)?
+            } else {
+                enumerator
+                    .get_device(device)
+                    .map_err(|e| anyhow::anyhow!("the chosen microphone is not available: {e}"))?
+            };
             let id = dev.get_id()?;
             let mut client = dev.get_iaudioclient()?;
             let fmt = WaveFormat::new(32, 32, SampleType::Float, 48_000, 1, None);
@@ -120,7 +131,8 @@ fn open(kind: Kind) -> anyhow::Result<(AudioClient, usize, Option<String>)> {
                 },
                 None,
             )?;
-            Ok((client, 1, Some(id)))
+            // Only the default can change under us; a chosen device stays the one chosen.
+            Ok((client, 1, device.is_empty().then_some(id)))
         }
     }
 }
@@ -135,7 +147,7 @@ fn default_mic_id() -> Option<String> {
 }
 
 fn run_once(kind: Kind, ctx: &Ctx) -> anyhow::Result<()> {
-    let (client, ch_in, mic_id) = open(kind)?;
+    let (client, ch_in, mic_id) = open(kind, &ctx.device)?;
     let ev = client.set_get_eventhandle()?;
     let cap = client.get_audiocaptureclient()?;
     client.start_stream()?;

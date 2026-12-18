@@ -141,6 +141,26 @@ pub fn list_screens() -> Vec<ScreenDto> {
         .collect()
 }
 
+#[derive(Serialize)]
+pub struct MicDto {
+    id: String,
+    name: String,
+    default: bool,
+}
+
+/// The microphones that can be chosen. Async: it talks to the audio service.
+#[tauri::command(async)]
+pub fn list_mics() -> Vec<MicDto> {
+    clipper_win::mics::list()
+        .into_iter()
+        .map(|m| MicDto {
+            id: m.id,
+            name: m.name,
+            default: m.default,
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub fn view_clip(state: St, game_id: String, id: String) -> Res<()> {
     let clip = find(&game_id, &id)?;

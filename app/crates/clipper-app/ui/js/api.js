@@ -9,6 +9,7 @@ export const api = {
   getConfig: () => call('get_config'),
   setConfig: (config) => call('set_config', { config }),
   listScreens: () => call('list_screens'),
+  listMics: () => call('list_mics'),
   view: (c) => call('view_clip', { gameId: c.game_id, id: c.id }),
   remove: (c) => call('delete_clip', { gameId: c.game_id, id: c.id }),
   undoRemove: (c) => call('undo_delete', { gameId: c.game_id, id: c.id }),

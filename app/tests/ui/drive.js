@@ -55,6 +55,23 @@ await step('the clip folder can be chosen and reset', async () => {
   await until(() => window.__report.saved.at(-1)?.clips_dir === '', 'the default to be saved');
 });
 
+await step('the microphone can be chosen, and its absence shows', async () => {
+  await openPage('recording');
+  await until(() => $('#mic-device'), 'the microphone choice');
+  $('#mic-device').click();
+  await until(() => document.querySelector('.select-menu'), 'the microphone list');
+  const opt = [...document.querySelectorAll('.select-menu [role=option]')].find((o) => o.textContent.includes('Headset'));
+  if (!opt) throw new Error('the headset is not offered');
+  opt.click();
+  await until(() => window.__report.saved.at(-1)?.mic_device === 'mic-b', 'the microphone to be saved');
+  $('#mic').click();
+  await until(() => window.__report.saved.at(-1)?.record_mic === false, 'the microphone to be switched off');
+  await until(() => document.getElementById('no-mic'), 'the crossed-out microphone');
+  if ($('#mic-device')) throw new Error('the choice stays while the microphone is off');
+  $('#mic').click();
+  await until(() => window.__report.saved.at(-1)?.record_mic === true && !document.getElementById('no-mic'), 'the microphone to come back');
+});
+
 await step('the trigger switches sit under the master switch', async () => {
   await openPage('clipping');
   $('#clip-game').click();

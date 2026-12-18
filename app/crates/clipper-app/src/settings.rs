@@ -61,6 +61,10 @@ pub fn sanitize(mut c: Config, previous: &Config) -> Config {
     if c.capture_screen.len() > 512 || c.capture_screen.chars().any(char::is_control) {
         c.capture_screen = previous.capture_screen.clone();
     }
+    // An endpoint id, not typed text: only refuse what could not be one.
+    if c.mic_device.len() > 512 || c.mic_device.chars().any(char::is_control) {
+        c.mic_device = previous.mic_device.clone();
+    }
     c.clips_dir = clean_dir(&c.clips_dir, &previous.clips_dir);
     c.save_hotkey = clean_hotkey(c.save_hotkey, previous.save_hotkey);
     c.mark_hotkey = clean_hotkey(c.mark_hotkey, previous.mark_hotkey);

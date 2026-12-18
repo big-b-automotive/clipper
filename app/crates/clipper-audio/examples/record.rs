@@ -32,6 +32,7 @@ fn main() -> anyhow::Result<()> {
     let rec = AudioRecorder::start(AudioConfig {
         game_pid: pid,
         record_mic: mic,
+        mic_device: String::new(),
         record_chat: chat,
         chat_apps: cfg.chat_apps,
         phrases: cfg.phrases,

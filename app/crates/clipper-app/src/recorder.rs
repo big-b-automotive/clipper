@@ -14,6 +14,7 @@ pub struct StatusDto {
     pub paused: bool,
     pub problem: Option<String>,
     pub phrases_active: bool,
+    pub mic_missing: bool,
     pub background: Option<String>,
     pub background_id: Option<String>,
 }
@@ -28,6 +29,7 @@ pub fn dto(status: Option<Status>, now_unix: u64) -> StatusDto {
             paused: s.paused,
             problem: s.problem,
             phrases_active: s.phrases_active,
+            mic_missing: s.mic_missing,
             background: s.background,
             background_id: s.background_id,
         },
@@ -38,6 +40,7 @@ pub fn dto(status: Option<Status>, now_unix: u64) -> StatusDto {
             paused: false,
             problem: None,
             phrases_active: false,
+            mic_missing: false,
             background: None,
             background_id: None,
         },

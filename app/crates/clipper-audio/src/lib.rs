@@ -38,6 +38,8 @@ use std::time::{Duration, Instant};
 pub struct AudioConfig {
     pub game_pid: u32,
     pub record_mic: bool,
+    /// Endpoint id of the microphone; empty follows the system default.
+    pub mic_device: String,
     pub record_chat: bool,
     /// Lowercase executable names.
     pub chat_apps: Vec<String>,
@@ -221,13 +223,20 @@ impl AudioRecorder {
             .map_err(anyhow::Error::msg)
     }
 
+    /// Problems worth a warning. A missing microphone is not one: see `mic_missing`.
     pub fn problem(&self) -> Option<String> {
         let p = self.shared.problems.lock();
-        if p.is_empty() {
-            None
-        } else {
-            Some(p.values().cloned().collect::<Vec<_>>().join("; "))
-        }
+        let all: Vec<_> = p
+            .iter()
+            .filter(|(k, _)| **k != "mic")
+            .map(|(_, v)| v.clone())
+            .collect();
+        (!all.is_empty()).then(|| all.join("; "))
+    }
+
+    /// The microphone is wanted but cannot be opened. Capture carries on without it.
+    pub fn mic_missing(&self) -> bool {
+        self.shared.problems.lock().contains_key("mic")
     }
 
     pub fn phrases_active(&self) -> bool {
@@ -389,6 +398,7 @@ impl Worker {
         shared: &Arc<Shared>,
         track: Track,
         kind: Kind,
+        device: String,
         source: Option<Arc<Source>>,
     ) -> Option<Self> {
         let ts = &shared.tracks[idx(track)];
@@ -409,6 +419,7 @@ impl Worker {
             stop: stop.clone(),
             stats: stats.clone(),
             muted: shared.muted.clone(),
+            device,
         };
         let handle = std::thread::Builder::new()
             .name(format!("clipper-cap-{track:?}"))
@@ -492,7 +503,15 @@ fn supervisor_loop(shared: &Arc<Shared>, stop: &AtomicBool, config: &AudioConfig
         retired: Vec::new(),
         mic: config
             .record_mic
-            .then(|| Worker::spawn(shared, Track::Mic, Kind::Mic, None))
+            .then(|| {
+                Worker::spawn(
+                    shared,
+                    Track::Mic,
+                    Kind::Mic,
+                    config.mic_device.clone(),
+                    None,
+                )
+            })
             .flatten(),
         scanner: discovery::SessionScanner::new(),
         procs: Vec::new(),
@@ -545,7 +564,7 @@ impl Supervisor<'_> {
         // Desktop recording has no game process: all system audio is the game track.
         if self.config.game_pid == 0 && self.fallback.is_none() {
             let kind = Kind::SystemExcluding(self.self_pid);
-            self.fallback = Worker::spawn(self.shared, Track::Game, kind, None);
+            self.fallback = Worker::spawn(self.shared, Track::Game, kind, String::new(), None);
         }
         // Decide fallback first so this poll's spawning already respects it.
         self.check_game(game_alive);
@@ -559,7 +578,13 @@ impl Supervisor<'_> {
                 continue;
             }
             let track = track_of(t.category);
-            if let Some(w) = Worker::spawn(self.shared, track, Kind::ProcessTree(t.root), None) {
+            if let Some(w) = Worker::spawn(
+                self.shared,
+                track,
+                Kind::ProcessTree(t.root),
+                String::new(),
+                None,
+            ) {
                 self.workers.insert(*t, w);
             }
         }
@@ -626,7 +651,7 @@ impl Supervisor<'_> {
         if self.fallback.is_none() {
             tracing::warn!("game process capture failing ({err}); using system audio");
             let kind = Kind::SystemExcluding(self.self_pid);
-            self.fallback = Worker::spawn(self.shared, Track::Game, kind, None);
+            self.fallback = Worker::spawn(self.shared, Track::Game, kind, String::new(), None);
             let doomed: Vec<Target> = self
                 .workers
                 .keys()
@@ -693,6 +718,7 @@ mod tests {
         let config = |record_mic| AudioConfig {
             game_pid: 0,
             record_mic,
+            mic_device: String::new(),
             record_chat: false,
             chat_apps: Vec::new(),
             phrases: Vec::new(),

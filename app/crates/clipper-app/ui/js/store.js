@@ -34,6 +34,8 @@ export function setView(v) {
 const subs = new Set();
 export const subscribe = (fn) => { subs.add(fn); return () => subs.delete(fn); };
 const notify = (what) => subs.forEach((fn) => fn(what));
+/** For a change made in the window itself, such as a setting flipped but not yet saved. */
+export const announce = notify;
 
 let sigClips = '';
 let sigStatus = '';

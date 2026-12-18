@@ -13,6 +13,9 @@ pub struct Status {
     /// Human-readable problem, such as a missing FFmpeg or microphone.
     pub problem: Option<String>,
     pub phrases_active: bool,
+    /// The microphone is switched on but cannot be used (unplugged, or the chosen one is gone).
+    /// Recording carries on without it, so this is not a `problem`.
+    pub mic_missing: bool,
     /// A detected game that is still running but not focused, so not recorded right now.
     pub background: Option<String>,
     /// `game_id` of `background`.

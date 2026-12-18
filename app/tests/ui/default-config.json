@@ -6,6 +6,7 @@
   "clip_game": true,
   "clip_phrases": true,
   "record_mic": true,
+  "mic_device": "",
   "record_chat": true,
   "toast": true,
   "sound": true,

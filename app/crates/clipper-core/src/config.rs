@@ -17,6 +17,8 @@ pub struct Config {
     /// Act on spoken phrases.
     pub clip_phrases: bool,
     pub record_mic: bool,
+    /// Endpoint id of the microphone to use. Empty = whatever Windows has as the default.
+    pub mic_device: String,
     pub record_chat: bool,
     pub toast: bool,
     pub sound: bool,
@@ -101,6 +103,7 @@ impl Default for Config {
             toast: true,
             sound: true,
             library_cap_gb: 0.0,
+            mic_device: String::new(),
             clips_dir: String::new(),
             developer_mode: false,
             check_updates: true,

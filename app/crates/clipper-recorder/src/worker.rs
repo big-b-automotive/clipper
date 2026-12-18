@@ -71,6 +71,7 @@ pub fn hotkeys_for(cfg: &Config) -> Hotkeys {
 #[derive(Clone, PartialEq)]
 struct AudioKey {
     mic: bool,
+    mic_device: String,
     chat: bool,
     chat_apps: Vec<String>,
     phrases: Vec<Phrase>,
@@ -79,12 +80,14 @@ struct AudioKey {
 impl AudioKey {
     /// True if capture itself must restart; a change of phrases alone does not need it.
     fn needs_restart(&self, other: &Self) -> bool {
-        (self.mic, self.chat, &self.chat_apps) != (other.mic, other.chat, &other.chat_apps)
+        (self.mic, &self.mic_device, self.chat, &self.chat_apps)
+            != (other.mic, &other.mic_device, other.chat, &other.chat_apps)
     }
 
     fn of(c: &Config) -> Self {
         Self {
             mic: c.record_mic,
+            mic_device: c.mic_device.clone(),
             chat: c.record_chat,
             chat_apps: c.chat_apps.clone(),
             phrases: c.phrases.clone(),
@@ -217,6 +220,7 @@ fn start_audio(pid: u32, cfg: &Config, history: Option<History>) -> anyhow::Resu
     let config = AudioConfig {
         game_pid: pid,
         record_mic: cfg.record_mic,
+        mic_device: cfg.mic_device.clone(),
         record_chat: cfg.record_chat,
         chat_apps: cfg.chat_apps.clone(),
         phrases: cfg.phrases.clone(),
@@ -1421,6 +1425,10 @@ impl Worker {
                 .and_then(|s| s.rec.as_ref())
                 .and_then(|r| r.audio.as_ref())
                 .is_some_and(|a| a.phrases_active()),
+            mic_missing: active
+                .and_then(|s| s.rec.as_ref())
+                .and_then(|r| r.audio.as_ref())
+                .is_some_and(|a| a.mic_missing()),
         };
         if let Err(e) = paths::write_json(&paths::status_file(), &status) {
             tracing::warn!("status write failed: {e:#}");

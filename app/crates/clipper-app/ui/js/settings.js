@@ -1,6 +1,6 @@
 import { createSelect } from './select.js';
 import { api } from './api.js';
-import { store, refreshConfig, refreshUpdate } from './store.js';
+import { store, refreshConfig, refreshUpdate, announce } from './store.js';
 import { toast } from './toast.js';
 import { h, icon, clear, vkFromCode, hotkeyLabel, appIcon } from './util.js';
 
@@ -39,6 +39,7 @@ export function createSettings({ updater }) {
   let autostart = false;
   // Screens with a picture of each, taken when asked for. Null until then.
   let screens = null;
+  let mics = null;
   let picturing = false;
   // Result of the last "Check now" in this visit: { text, error } or null while checking.
   let checked = { text: '', error: false };
@@ -311,6 +312,33 @@ export function createSettings({ updater }) {
     return sel.button;
   }
 
+  async function loadMics() {
+    try {
+      mics = await api.listMics();
+    } catch (e) {
+      mics = [];
+      toast(`Couldn't list your microphones: ${e}`, { kind: 'error' });
+    }
+    if (page === 'recording' && el.isConnected) render();
+  }
+
+  function micSelect() {
+    if (!mics) loadMics();
+    const list = mics || [];
+    const chosen = cfg().mic_device;
+    const options = [['', 'Default microphone']];
+    for (const m of list) options.push([m.id, m.default ? `${m.name} (default)` : m.name]);
+    // A chosen microphone that is unplugged stays visible, so it is clear what is being waited for.
+    if (chosen && mics && !list.some((m) => m.id === chosen)) options.push([chosen, 'Chosen microphone (not connected)']);
+    const sel = createSelect({
+      label: 'Microphone', options, value: chosen,
+      onChange: (v) => { cfg().mic_device = v; save(); render(); },
+    });
+    sel.button.id = 'mic-device';
+    sel.button.setAttribute('aria-describedby', 'mic-device-d');
+    return sel.button;
+  }
+
   async function loadScreens() {
     if (picturing) return;
     picturing = true;
@@ -393,7 +421,8 @@ export function createSettings({ updater }) {
         row('When to record', WHEN_NOTE[cfg().record_when], whenSelect(), 'when'),
         captureBox()),
       section('Sound', null,
-        row('Listen to my microphone', 'Your reactions are the strongest sign of a good moment.', sw('mic', 'record_mic', render), 'mic'),
+        row('Listen to my microphone', 'Your reactions are the strongest sign of a good moment.', sw('mic', 'record_mic', () => { announce('config'); render(); }), 'mic'),
+        cfg().record_mic ? row('Microphone', 'Which one to use. With none connected, Clipper records without a microphone and shows a crossed-out microphone at the top.', micSelect(), 'mic-device') : null,
         row("Listen to friends' voices", 'Voice chat apps are recorded as their own track.', sw('chat', 'record_chat', render), 'chat')),
     ];
   }

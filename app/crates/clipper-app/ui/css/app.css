@@ -107,6 +107,7 @@ code { font: 12px var(--mono); color: var(--text); user-select: text; word-break
 .status { display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); font-size: 12.5px; max-width: 330px; }
 .status:not(:has(button)) { padding-right: 13px; }
 .status > .gicon { margin-right: -2px; }
+.no-mic { display: inline-flex; color: var(--muted); }
 .status-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
 .status.rec .dot { background: #ff5d4d; box-shadow: 0 0 0 3px rgba(255, 93, 77, 0.18); animation: pulse 2.4s ease-in-out infinite; }

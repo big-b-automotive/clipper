@@ -23,7 +23,7 @@ const WHEN = [
 const CAPTURE_KEY = { game_focused: 'capture_focused', game_running: 'capture_running', always: 'capture_always' };
 const CAPTURE = [['window', 'Game window'], ['desktop', 'Desktop']];
 const WHEN_NOTE = {
-  game_running: 'Starts when a game comes to the front and keeps going when you tab out, until the game closes. If the game window goes away, the picture turns black but sound keeps recording.',
+  game_running: 'Starts when a game comes to the front (a game you added starts as soon as it is open) and keeps going when you tab out, until the game closes. If the game window goes away, the picture turns black but sound keeps recording.',
   game_focused: 'Records while a game is in front. When you tab out, the picture turns black and nothing is heard, and recording carries on when you return.',
   always: 'Records whatever you are doing, with no game needed.',
 };

@@ -97,6 +97,30 @@ pub fn window_usable(h: isize) -> bool {
     }
 }
 
+/// Every visible, unminimized top-level window.
+pub fn usable_windows() -> Vec<isize> {
+    unsafe extern "system" fn each(
+        h: HWND,
+        lparam: windows::Win32::Foundation::LPARAM,
+    ) -> windows::core::BOOL {
+        // SAFETY: lparam is the Vec passed below, alive for the whole enumeration.
+        let out = unsafe { &mut *(lparam.0 as *mut Vec<isize>) };
+        if window_usable(h.0 as isize) {
+            out.push(h.0 as isize);
+        }
+        true.into()
+    }
+    let mut out: Vec<isize> = Vec::new();
+    // SAFETY: the callback only touches `out`, which outlives the call.
+    let _ = unsafe {
+        EnumWindows(
+            Some(each),
+            windows::Win32::Foundation::LPARAM(&mut out as *mut Vec<isize> as isize),
+        )
+    };
+    out
+}
+
 /// The largest visible top-level window of `pid`, which is the game's window in practice.
 pub fn main_window(pid: u32) -> Option<isize> {
     struct Search {

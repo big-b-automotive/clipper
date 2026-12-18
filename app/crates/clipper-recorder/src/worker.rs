@@ -1071,6 +1071,29 @@ impl Worker {
         })
     }
 
+    /// A running program from the user's "Treat as games" list, in front or not.
+    fn find_listed_game(&mut self) -> Option<Session> {
+        for h in winutil::usable_windows() {
+            let pid = winutil::window_pid(h);
+            if pid == 0 || self.sessions.iter().any(|s| !s.ended && s.pid == pid) {
+                continue;
+            }
+            let Some(path) = winutil::image_path(pid) else {
+                continue;
+            };
+            let Some(exe) = path.file_name().map(|n| n.to_string_lossy().to_lowercase()) else {
+                continue;
+            };
+            if !detect::listed(&self.ctx.cfg.games, &exe) {
+                continue;
+            }
+            if let Some(s) = self.detect(h) {
+                return Some(s);
+            }
+        }
+        None
+    }
+
     /// Whether the window is a game by the usual rules, ignoring "record everything".
     fn real_game(&mut self, hwnd: isize) -> Option<u32> {
         let pid = winutil::window_pid(hwnd);
@@ -1185,6 +1208,16 @@ impl Worker {
             } else if let Some(h) = fg {
                 new = self.detect(h);
             }
+        }
+        // "When a game is running" must not wait for the game to be in front: a game the user
+        // listed is recorded as soon as it has a window.
+        if new.is_none()
+            && focused.is_none()
+            && when == RecordWhen::GameRunning
+            && !self.user_paused
+            && !self.ctx.cfg.games.is_empty()
+        {
+            new = self.find_listed_game();
         }
         let detected = new.is_some();
         if let Some(s) = new {

@@ -101,7 +101,12 @@ pub fn get_config() -> ConfigDto {
 #[tauri::command]
 pub fn set_config(state: St, config: Config) -> Res<Config> {
     let _g = lock(&state.io);
-    let clean = settings::sanitize(config, &Config::load());
+    let old = Config::load();
+    let clean = settings::sanitize(config, &old);
+    if clean.clips_dir != old.clips_dir && !clean.clips_dir.is_empty() {
+        std::fs::create_dir_all(&clean.clips_dir)
+            .map_err(|e| format!("Clipper can't use that folder: {e}"))?;
+    }
     clean.save().map_err(err)?;
     Ok(clean)
 }
@@ -214,6 +219,15 @@ pub fn set_game(state: St, exe: String, on: bool) -> Res<()> {
 pub async fn browse_game(window: WebviewWindow) -> Res<Option<String>> {
     let hwnd = window.hwnd().map_err(err)?.0 as isize;
     tauri::async_runtime::spawn_blocking(move || apps::browse(hwnd))
+        .await
+        .map_err(err)
+}
+
+/// Async so the dialog blocks a worker thread, not the window.
+#[tauri::command]
+pub async fn browse_folder(window: WebviewWindow) -> Res<Option<String>> {
+    let hwnd = window.hwnd().map_err(err)?.0 as isize;
+    tauri::async_runtime::spawn_blocking(move || apps::browse_folder(hwnd))
         .await
         .map_err(err)
 }

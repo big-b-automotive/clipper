@@ -48,7 +48,7 @@ Root is `CLIPPER_HOME` if set (both trees under it), otherwise as below.
 | `%APPDATA%\Clipper\devlogs\*.jsonl` | recorder | developer logs |
 | `%APPDATA%\Clipper\models\kws\` | user | keyword model, used instead of the bundled `models\kws` |
 | `%APPDATA%\Clipper\update.json` | app | last update check |
-| `%USERPROFILE%\Videos\Clipper\<game_id>\<id>.mp4` | recorder | clip; the app replaces it when trimming |
+| `%USERPROFILE%\Videos\Clipper\<game_id>\<id>.mp4` (or the `clips_dir` folder from settings) | recorder | clip; the app replaces it when trimming |
 | `%APPDATA%\Clipper\clips\<game_id>\<id>.json` | recorder creates, app updates | `ClipMeta` |
 | `%APPDATA%\Clipper\pending\<id>.jpg` | recorder | preview of a clip still being saved |
 | `%APPDATA%\Clipper\icons\game\<game_id>.png`, `icons\app\<exe>.png` | recorder, app | cached program icons, refreshed after 7 days |

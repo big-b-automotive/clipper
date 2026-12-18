@@ -22,6 +22,8 @@ pub struct Config {
     pub sound: bool,
     /// 0 = no limit. Past it, the oldest clips nobody watched go to the Recycle Bin first.
     pub library_cap_gb: f32,
+    /// Where clips are saved. Empty = Videos\Clipper. Clips already saved stay where they were.
+    pub clips_dir: String,
     pub developer_mode: bool,
     /// The window asks GitHub about once a day whether a newer version exists.
     pub check_updates: bool,
@@ -99,6 +101,7 @@ impl Default for Config {
             toast: true,
             sound: true,
             library_cap_gb: 0.0,
+            clips_dir: String::new(),
             developer_mode: false,
             check_updates: true,
             record_when: RecordWhen::GameRunning,

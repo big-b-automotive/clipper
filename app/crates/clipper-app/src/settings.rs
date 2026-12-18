@@ -21,6 +21,22 @@ fn clean_list(v: &[String]) -> Vec<String> {
     out
 }
 
+/// Empty means the default folder. Anything else must be a full path, since the recorder and
+/// the window may not share a working folder.
+fn clean_dir(new: &str, old: &str) -> String {
+    let new = new.trim();
+    let ok = new.len() <= 512
+        && !new.chars().any(char::is_control)
+        && std::path::Path::new(new).is_absolute();
+    if new.is_empty() {
+        String::new()
+    } else if ok {
+        new.to_string()
+    } else {
+        old.to_string()
+    }
+}
+
 fn clean_hotkey(new: Hotkey, old: Hotkey) -> Hotkey {
     // vk 0 or a bare modifier-only chord could never fire; keep what worked.
     if new.vk == 0 || new.vk > 0xFE {
@@ -45,6 +61,7 @@ pub fn sanitize(mut c: Config, previous: &Config) -> Config {
     if c.capture_screen.len() > 512 || c.capture_screen.chars().any(char::is_control) {
         c.capture_screen = previous.capture_screen.clone();
     }
+    c.clips_dir = clean_dir(&c.clips_dir, &previous.clips_dir);
     c.save_hotkey = clean_hotkey(c.save_hotkey, previous.save_hotkey);
     c.mark_hotkey = clean_hotkey(c.mark_hotkey, previous.mark_hotkey);
     c.chat_apps = clean_list(&c.chat_apps);
@@ -73,6 +90,14 @@ pub fn sanitize(mut c: Config, previous: &Config) -> Config {
 mod tests {
     use super::*;
     use clipper_core::{config::Phrase, types::PhraseRole};
+
+    #[test]
+    fn the_clip_folder_must_be_a_full_path_or_empty() {
+        assert_eq!(clean_dir("", r"D:\Old"), "");
+        assert_eq!(clean_dir(r"  D:\Clips  ", ""), r"D:\Clips");
+        assert_eq!(clean_dir("clips", r"D:\Old"), r"D:\Old");
+        assert_eq!(clean_dir("D:\\a\nb", r"D:\Old"), r"D:\Old");
+    }
 
     #[test]
     fn clamps_and_cleans() {

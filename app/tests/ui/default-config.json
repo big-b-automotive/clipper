@@ -10,6 +10,7 @@
   "toast": true,
   "sound": true,
   "library_cap_gb": 0.0,
+  "clips_dir": "",
   "developer_mode": false,
   "check_updates": true,
   "record_when": "game_running",

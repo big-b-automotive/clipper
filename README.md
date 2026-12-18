@@ -25,7 +25,7 @@ Windows 11, 64-bit. Download from the [latest release](https://github.com/big-b-
 Everything Clipper needs is included, so there's nothing else to set up. The installer is not code-signed, so Windows SmartScreen may warn on first run.
 
 ## Your files
-Clips are saved to `Videos\Clipper` and settings to `%APPDATA%\Clipper`. Uninstalling keeps both.
+Clips are saved to `Videos\Clipper` (change it under Settings → Storage) and settings to `%APPDATA%\Clipper`. Uninstalling keeps both.
 
 ## License
 Clipper is free software under the [GNU General Public License, version 3 or later](LICENSE). The parts that are not ours keep their own licenses; the installer lists them in `licenses\LICENSES.txt`.

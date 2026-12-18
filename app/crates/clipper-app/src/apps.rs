@@ -11,6 +11,7 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, HWND, LPARAM},
         Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
         System::Threading::{
             OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
             QueryFullProcessImageNameW,
@@ -19,6 +20,10 @@ use windows::{
             Controls::Dialogs::{
                 GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR,
                 OPENFILENAMEW,
+            },
+            Shell::{
+                BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, SHBrowseForFolderW,
+                SHGetPathFromIDListW,
             },
             WindowsAndMessaging::{
                 EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongW, GetWindowTextW,
@@ -210,6 +215,40 @@ pub fn browse(owner: isize) -> Option<String> {
     let exe = path.file_name()?.to_str()?.to_lowercase();
     cache_icon(&exe, &path);
     Some(exe)
+}
+
+/// Blocks until the user picks a folder (its full path) or cancels.
+pub fn browse_folder(owner: isize) -> Option<String> {
+    let title = "Choose where clips are saved\0"
+        .encode_utf16()
+        .collect::<Vec<u16>>();
+    let mut name = [0u16; 260];
+    let bi = BROWSEINFOW {
+        hwndOwner: HWND(owner as *mut c_void),
+        pszDisplayName: PWSTR(name.as_mut_ptr()),
+        lpszTitle: PCWSTR(title.as_ptr()),
+        ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+        ..Default::default()
+    };
+    // SAFETY: the dialog needs COM on this thread; every pointer in `bi` outlives the calls,
+    // and the returned item list is freed once read.
+    unsafe {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let item = SHBrowseForFolderW(&bi);
+        let mut out = None;
+        if !item.is_null() {
+            let mut path = [0u16; 260];
+            if SHGetPathFromIDListW(item, &mut path).as_bool() {
+                let end = path.iter().position(|&c| c == 0).unwrap_or(path.len());
+                out = Some(String::from_utf16_lossy(&path[..end]));
+            }
+            CoTaskMemFree(Some(item as *const c_void));
+        }
+        if com.is_ok() {
+            CoUninitialize();
+        }
+        out
+    }
 }
 
 #[cfg(test)]

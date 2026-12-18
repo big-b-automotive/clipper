@@ -34,7 +34,17 @@ pub fn recorder_quitting_event() -> String {
     format!("{}-quitting", recorder_mutex())
 }
 
+/// The folder chosen under Storage, else the default. Read from the config each time, so the
+/// recorder follows a change without a restart.
 pub fn clips_dir() -> PathBuf {
+    let chosen = crate::config::Config::load().clips_dir;
+    if !chosen.is_empty() {
+        return PathBuf::from(chosen);
+    }
+    default_clips_dir()
+}
+
+pub fn default_clips_dir() -> PathBuf {
     home().map_or_else(
         || env_dir("USERPROFILE").join("Videos").join("Clipper"),
         |h| h.join("clips"),

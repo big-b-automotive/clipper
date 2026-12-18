@@ -191,6 +191,7 @@ fn main() {
             commands::open_apps,
             commands::set_game,
             commands::browse_game,
+            commands::browse_folder,
             commands::export_clip,
             commands::cancel_export,
             commands::trim_clip,

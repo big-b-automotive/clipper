@@ -46,6 +46,15 @@ await step('settings has a page per topic', async () => {
   }
 });
 
+await step('the clip folder can be chosen and reset', async () => {
+  await openPage('storage');
+  $('#clips-dir-choose').click();
+  await until(() => window.__report.saved.some((c) => c.clips_dir === 'C:\\ClipsElsewhere'), 'the folder to be saved');
+  await until(() => $('#clips-dir-reset'), 'the reset button');
+  $('#clips-dir-reset').click();
+  await until(() => window.__report.saved.at(-1)?.clips_dir === '', 'the default to be saved');
+});
+
 await step('the trigger switches sit under the master switch', async () => {
   await openPage('clipping');
   $('#clip-game').click();

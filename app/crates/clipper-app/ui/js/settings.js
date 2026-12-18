@@ -132,6 +132,35 @@ export function createSettings({ updater }) {
     return h('div', { class: 'num-wrap' }, i, h('span', { class: 'unit', text: unit }));
   }
 
+  // Saved at once rather than through the debounce, so a folder that can't be used is refused
+  // while the person is still looking at it.
+  async function setClipsDir(dir) {
+    try {
+      const clean = await api.setConfig({ ...cfg(), clips_dir: dir });
+      Object.assign(store.config, clean);
+    } catch (e) {
+      toast(String(e), { kind: 'error', ms: 6000 });
+    }
+    render();
+  }
+
+  function folderPicker(id) {
+    const shown = cfg().clips_dir || 'Videos\\Clipper (default)';
+    const path = h('code', { class: 'folder-path', id, text: shown, title: shown });
+    const choose = h('button', { class: 'btn', type: 'button', id: `${id}-choose`, onclick: async () => {
+      try {
+        const dir = await api.browseFolder();
+        if (dir) await setClipsDir(dir);
+      } catch (e) {
+        toast(`Couldn't open the folder picker: ${e}`, { kind: 'error', ms: 6000 });
+      }
+    } }, 'Choose…');
+    const reset = cfg().clips_dir
+      ? h('button', { class: 'btn', type: 'button', id: `${id}-reset`, onclick: () => setClipsDir('') }, 'Use default')
+      : null;
+    return h('div', { class: 'folder-wrap' }, path, choose, reset);
+  }
+
   function hotkeyButton(id, which) {
     const b = h('button', { class: 'btn hotkey', type: 'button', id, 'aria-describedby': `${id}-d` }, hotkeyLabel(cfg()[which]));
     b.addEventListener('click', () => {
@@ -427,7 +456,8 @@ export function createSettings({ updater }) {
     return [
       section('Storage', null,
         row('Library size limit', '0 means no limit. Past it, the oldest clips you have not watched go to the Recycle Bin first.',
-          numberInput('cap', 'library_cap_gb', { min: 0, max: 10000, step: 1, unit: 'GB' }), 'cap')),
+          numberInput('cap', 'library_cap_gb', { min: 0, max: 10000, step: 1, unit: 'GB' }), 'cap'),
+        row('Clip folder', 'Where new clips are saved. Clips already saved stay where they are and no longer show in the library.', folderPicker('clips-dir'), 'clips-dir')),
     ];
   }
 

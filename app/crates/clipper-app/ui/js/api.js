@@ -20,6 +20,7 @@ export const api = {
   openApps: () => call('open_apps'),
   setGame: (exe, on) => call('set_game', { exe, on }),
   browseGame: () => call('browse_game'),
+  browseFolder: () => call('browse_folder'),
   exportClip: (c, o) => call('export_clip', {
     args: { game_id: c.game_id, id: c.id, start: o.start, end: o.end, muted: o.muted, mode: o.mode },
   }),

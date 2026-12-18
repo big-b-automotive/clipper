@@ -27,6 +27,7 @@
       { id: 'screen-b', number: 2, width: 1920, height: 1080, primary: false, preview: null },
     ],
     view_clip: () => { report.viewed = (report.viewed || 0) + 1; return null; },
+    browse_folder: () => 'C:\\ClipsElsewhere',
     get_autostart: () => false,
     update_info: () => ({ current: 'test', latest: null, checked_unix: 0, enabled: false }),
   };

@@ -47,6 +47,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: app
+          # See release.yml: the sherpa-onnx library lives outside what the cache keeps.
+          cache-directories: app/target/sherpa-onnx-prebuilt
+          prefix-key: v1-sherpa
       # `-D warnings` after `--` only turns rustc and clippy lints into errors. The LNK4098 linker
       # warning (see docs/DEVELOPMENT.md) is not one, so it does not fail the job.
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings

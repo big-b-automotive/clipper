@@ -82,6 +82,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: app
+          # sherpa-onnx-sys downloads its static library into target/sherpa-onnx-prebuilt and
+          # tells cargo where it is. A cache that restored that answer without the folder
+          # failed the link ("could not find native static library"), so cache the folder too.
+          cache-directories: app/target/sherpa-onnx-prebuilt
+          prefix-key: v1-sherpa
 
       - name: Build
         working-directory: app
